@@ -1,0 +1,7 @@
+{
+  "name": "taxation-term-project",
+  "private": true,
+  "description": "Builds the Topic 7 term paper (.docx) from model/results.json",
+  "scripts": { "build": "node build_paper.js" },
+  "dependencies": { "docx": "9.5.1" }
+}

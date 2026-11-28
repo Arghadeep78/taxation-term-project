@@ -1,18 +1,28 @@
 # Term Paper – Topic 7: Corporate Bonds vs Market-Linked Debentures
 
+BM60201 Taxation of Financial Instruments, IIT Kharagpur (Autumn 2026).
+Group: Debanshu Ghosh (23CH3FP56), Arghadeep Ghosh (23CH3FP53), Jatin Sharma (23CH3FP52).
+
 | File | What it is |
 |---|---|
-| `Term_Paper_Topic7.docx` | The paper (~3,700 words, abstract to appendix). Fill in group members on the title page. |
-| `model/model.py` | Numerical model: after-tax IRR grid, break-even, Monte Carlo, issuer pricing, InCred back-test. All assumptions are in the INPUTS block. |
-| `model/results.json` | Raw output of the model. The paper's tables are filled in from this file. |
-| `model/Model_Results.xlsx` | The same results as a spreadsheet (supporting material for submission). |
-| `figures/` | The three charts used in the paper. |
-| `build_paper.js` | Regenerates the .docx from `results.json` (needs the `docx` npm package). |
+| `Term_Paper_Topic7.pdf` | **The report to submit** (self-contained: inputs, sources, validation and a worked computation are inside). |
+| `Term_Paper_Topic7.docx` | Editable version of the same report. |
+| `model/inputs.py` | Every input with its source id. |
+| `model/tax.py` | New-regime tax engine (slabs, s.156 rebate, surcharge, marginal relief, cess; 2026-27 and FY 2024-25 rules). |
+| `model/model.py` | After-tax IRR grid, break-evens, Monte Carlo (block bootstrap + GBM), issuer pricing, credit adjustment, two MLD back-tests, sensitivities, figures, Excel. |
+| `model/validate.py` | 34 checks against issuer documents, exchange data, closed forms and hand calculations. |
+| `model/fetch_data.py` | Downloads and caches Nifty 50 and India VIX data. |
+| `data/sources.csv` | Source register (URL, publisher, access date, type). `data/raw/docs/` holds copies of the documents. |
+| `build_paper.js`, `export_pdf.ps1` | Build the .docx from the results and export the PDF through Word. |
 
-Re-run: `python model/model.py` (needs numpy, scipy, matplotlib, openpyxl), then `node build_paper.js`.
+Rerun everything (Python 3 with numpy, scipy, matplotlib, openpyxl, pymupdf; Node; Microsoft Word for the PDF):
 
-Before submitting:
-1. Add names, roll numbers and emails to the title page.
-2. Export to PDF from Word (File → Save As → PDF) if you're submitting a PDF.
-3. Check the flagged assumptions: the NHAI bond's 5.60% YTM (use a live NSE/BSE quote if you can) and the InCred fixing levels (taken from a secondary source).
-4. Email the paper and the supporting files to sigmuphi01@gmail.com by 30 Nov 2026.
+```
+python model/fetch_data.py     # optional: refresh market data (changes results)
+python model/model.py
+python model/validate.py
+npm install && node build_paper.js
+powershell -ExecutionPolicy Bypass -File export_pdf.ps1
+```
+
+Email the PDF by 30 Nov 2026.

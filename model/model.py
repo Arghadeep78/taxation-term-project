@@ -1,333 +1,618 @@
 """
-Corporate Bonds vs Market-Linked Debentures: after-tax yield model
-Term paper - Taxation of Financial Instruments (Topic 7)
+Corporate bonds vs market-linked debentures: after-tax return model
+Term paper, Taxation of Financial Instruments (BM60201), Topic 7
 
-Reproducible: `python model.py` writes results.json, Model_Results.xlsx and the
-figures used in the paper. All assumptions are in the INPUTS block below.
+Run order:  python model/fetch_data.py   (once; caches market data)
+            python model/model.py        (this file -> results.json, figures, Excel)
+            python model/validate.py     (checks -> validation.json, Validation sheet)
 
-Instruments (per Rs 1,000 invested, common 3-year horizon, resident individual):
-  A  Listed secured NCD, annual coupon  - Muthoot Fincorp Tranche V (Apr-2025), Series 6
-  B  Listed secured NCD, cumulative     - Muthoot Fincorp Tranche V (Apr-2025), Series 10
-  C  Listed tax-free PSU bond           - NHAI 7.39% 09-Mar-2031 (INE906B07EO8), bought/sold
-                                          in the secondary market
-  D  Principal-protected Nifty-50 MLD   - 130% participation, structure modelled on the
-                                          InCred Financial Services 1.3x Nifty MLD (2021)
+Instruments (Rs 10 lakh each, held 1 Dec 2026 - 1 Dec 2029, resident individual, new regime)
+  A  Muthoot Fincorp secured NCD, Tranche I (Oct 2026), Series VI   - 36m, 9.10% annual
+  B  Same issue, Series X                                          - 36m cumulative, Rs 1,298.91
+  C  NHAI 7.39% tax-free bond 2031 (INE906B07EO8), bought and sold in the secondary market
+  D  3-year principal-protected Nifty 50 MLD; final level = average of the 30- and 36-month
+     closes (as in InCred's term sheets); participation set at fair value from issuer pricing
+Back-tests on two real InCred Nifty MLDs (2021-24 and 2024-26).
+All inputs and their sources are in inputs.py / data/sources.csv.
 """
-import json, math, os
-from datetime import date
+import csv, json, math, os, sys
+from datetime import date, timedelta
 import numpy as np
-from scipy.stats import norm
 from scipy.optimize import brentq
+from scipy.stats import norm
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from inputs import *                       # noqa: F401,F403
+import inputs as I
+from tax import incremental_tax, marginal_rates, RULES, LTCG_RATE, LTCG_RATE_OLD
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-FIG = os.path.join(HERE, "..", "figures")
+ROOT = os.path.join(HERE, "..")
+FIG = os.path.join(ROOT, "figures")
 os.makedirs(FIG, exist_ok=True)
+SCALE = INVEST / FV                      # Rs 10 lakh = 1,000 units of Rs 1,000
+REGIMES = {"s76": "Current law: s.76 (slab rates)",
+           "ltcg125": "Counterfactual: LTCG 12.5% (s.197)",
+           "ltcg10": "Pre-2023 law: LTCG 10% (old s.112)"}
+REG_RATE = {"ltcg125": LTCG_RATE, "ltcg10": LTCG_RATE_OLD}
 
-# ----------------------------------------------------------------------------- INPUTS
-FV = 1000.0
-T = 3                                    # common horizon, years
-NCD_COUPON = 0.0965                      # Series 6, 36m, annual (term sheet)
-NCD_CUM_MATURITY = 1318.67               # Series 10, 36m, cumulative (term sheet)
-TFB_COUPON = 0.0739                      # NHAI tax-free bond coupon (term sheet)
-TFB_YIELD_BUY = 0.0560                   # ASSUMPTION: secondary-market YTM at purchase
-TFB_YIELD_SELL = 0.0560                  # ASSUMPTION: YTM at exit (base case unchanged)
-BUY, SELL = date(2026, 10, 1), date(2029, 10, 1)   # just after the 1-Oct coupon
-TFB_MATURITY = date(2031, 3, 9)
-MLD_PART = 1.30                          # participation rate (InCred-style term)
-NIFTY_SCEN = [-0.20, 0.00, 0.10, 0.25, 0.40, 0.60]  # 3-year Nifty 50 price return
 
-# Marginal rates incl. 4% cess, new regime, tax year 2026-27 (Income-tax Act, 2025).
-# slab: interest / s.76 MLD gains; ltcg125: s.197 @12.5%; ltcg10: pre-July-2024 s.112 @10%.
-# Surcharge on s.197 gains capped at 15%.
-BRACKETS = [
-    ("Nil",                    0.0000, 0.0000, 0.0000),
-    ("10% slab",               0.1040, 0.1300, 0.1040),
-    ("20% slab",               0.2080, 0.1300, 0.1040),
-    ("30% slab",               0.3120, 0.1300, 0.1040),
-    ("30% + 15% SC (>1 Cr)",   0.3588, 0.1495, 0.1196),
-    ("30% + 25% SC (>2 Cr)",   0.3900, 0.1495, 0.1196),
-]
-REGIMES = {"s76": "Current law: s.76 ITA 2025 (slab)",
-           "ltcg125": "Counterfactual: listed-debenture LTCG 12.5%",
-           "ltcg10": "Pre-2023 law: LTCG 10% (s.112)"}
+# ============================================================== data
+def load_series(name):
+    d, c = [], []
+    with open(os.path.join(ROOT, "data", "raw", name)) as f:
+        for r in csv.DictReader(f):
+            d.append(date.fromisoformat(r["date"])); c.append(float(r["close"]))
+    return np.array(d), np.array(c)
 
-# Issuer-side pricing check (Black-Scholes, Nifty price index)
-RF_CONT = 0.063        # ASSUMPTION: ~3y G-sec, continuous
-DIV_YIELD = 0.013      # ASSUMPTION: Nifty dividend yield
-SIGMA = 0.16           # ASSUMPTION: implied vol, 3y ATM
-ISSUER_FUNDING = NCD_COUPON   # issuer funds at its own NCD cost
-DIST_FEE = 0.02        # ASSUMPTION: upfront distribution/structuring margin
 
-# Monte Carlo (Nifty price index, GBM)
-MU, MC_SIGMA, N_SIM, SEED = 0.10, 0.16, 200_000, 7
+ND, NC = load_series("nifty50_daily.csv")
+VD, VC = load_series("indiavix_daily.csv")
+NIFTY_ON = dict(zip(ND, NC))
 
-# Real back-test: InCred 1.3x Nifty MLD (allotted 01-Jun-2021, matured 04-Oct-2024)
-BT_START, BT_END = date(2021, 6, 1), date(2024, 10, 4)
-BT_NIFTY_INITIAL, BT_NIFTY_FINAL = 15733.0, 22950.0   # averaged fixings (see paper)
-BT_FACE = 100000.0
 
-# ----------------------------------------------------------------------------- helpers
-def irr(cfs):
-    """IRR for annual cash flows cfs[0..n]."""
-    f = lambda r: sum(c / (1 + r) ** i for i, c in enumerate(cfs))
-    return brentq(f, -0.99, 1.0)
+def close_on(d):
+    """Official close on d (or the last trading day before d)."""
+    i = np.searchsorted(ND, d, side="right") - 1
+    return float(NC[i]), ND[i]
+
+
+# ============================================================== generic helpers
+def yf(d, d0=VAL_DATE):
+    return (d - d0).days / 365.0
+
 
 def xirr(flows):
     d0 = flows[0][0]
     f = lambda r: sum(c / (1 + r) ** ((d - d0).days / 365.0) for d, c in flows)
-    return brentq(f, -0.99, 1.0)
+    return brentq(f, -0.99, 2.0)
 
-def tfb_cashflows(after):
-    """NHAI 7.39% cash flows strictly after `after` (per Rs 1,000 face)."""
-    cfs, y = [], after.year
-    while True:
-        d = date(y, 10, 1)
-        if d > after and d < TFB_MATURITY:
-            cfs.append((d, FV * TFB_COUPON))
-        if d >= TFB_MATURITY:
-            break
-        y += 1
-    last = max([date(TFB_MATURITY.year - 1, 10, 1)])
-    broken = FV * TFB_COUPON * (TFB_MATURITY - last).days / 365.0
-    cfs.append((TFB_MATURITY, FV + broken))
-    return cfs
 
-def tfb_price(on, ytm):
-    return sum(c / (1 + ytm) ** ((d - on).days / 365.0) for d, c in tfb_cashflows(on))
+def fy_start(d):
+    return d.year if d.month >= 4 else d.year - 1
 
-# ----------------------------------------------------------------------------- instruments
-def ncd_annual(slab):
-    c = FV * NCD_COUPON
-    cfs = [-FV] + [c * (1 - slab)] * (T - 1) + [FV + c * (1 - slab)]
-    return irr(cfs)
 
-def ncd_cumulative(slab):
-    interest = NCD_CUM_MATURITY - FV
-    return ((NCD_CUM_MATURITY - slab * interest) / FV) ** (1 / T) - 1
+def after_tax(events, base, timing="paid", tds=0.10, rules_by_fy=None):
+    """events: list of (date, cash, taxable_normal, taxable_special, special_rate).
+    One taxable event per tax year (true for every instrument here).
+    timing 'paid': tax paid on the event date.
+    timing 'tds' : 10% TDS withheld on interest/MLD payouts on the event date, balance (or refund)
+                   settled on 31 July after the tax year ends."""
+    flows = []
+    for d, cash, n, s, srate in events:
+        rules = (rules_by_fy or {}).get(fy_start(d), RULES["2026-27"])
+        tax = incremental_tax(base, add_normal=n, add_special=s, special_rate=srate or LTCG_RATE, rules=rules) \
+            if (n or s) else 0.0
+        if timing == "paid":
+            flows.append((d, cash - tax))
+        else:
+            w = tds * n if n > 10_000 else 0.0
+            flows.append((d, cash - w))
+            settle = date(fy_start(d) + 1, 7, 31)
+            flows.append((settle, -(tax - w)))
+    flows.sort()
+    return flows
 
-def ncd_cumulative_pretax():
-    return (NCD_CUM_MATURITY / FV) ** (1 / T) - 1
 
-def tfb(ltcg_rate, y_sell=TFB_YIELD_SELL):
-    p0, p1 = tfb_price(BUY, TFB_YIELD_BUY), tfb_price(SELL, y_sell)
-    gain = p1 - p0                      # negative = long-term capital loss
-    tax = ltcg_rate * gain              # loss assumed set off against other LTCG
-    flows = [(BUY, -p0)]
-    for d, c in tfb_cashflows(BUY):
-        if d <= SELL:
-            flows.append((d, c))        # coupons exempt
-    flows.append((SELL, p1 - tax))
-    return xirr(flows), p0, p1
+# ============================================================== instruments (per Rs 10 lakh)
+def ncd_annual_events():
+    ev, c = [], NCD_COUPON * INVEST
+    for k in (1, 2, 3):
+        d = date(VAL_DATE.year + k, VAL_DATE.month, VAL_DATE.day)
+        ev.append((d, c + (INVEST if k == 3 else 0), c, 0.0, None))
+    return ev
 
-def mld_value(R):
-    return FV * (1 + MLD_PART * max(0.0, R))
 
-def mld_after_tax(R, rate):
-    v = mld_value(R)
-    return ((v - rate * (v - FV)) / FV) ** (1 / T) - 1
+def ncd_cum_events(accrual=False):
+    m = NCD_CUM_MATURITY * SCALE
+    if not accrual:
+        return [(END_DATE, m, m - INVEST, 0.0, None)]
+    y = (NCD_CUM_MATURITY / FV) ** (1 / 3) - 1          # accrual basis: tax the accretion each year
+    ev, prev = [], INVEST
+    for k in (1, 2, 3):
+        d = date(VAL_DATE.year + k, VAL_DATE.month, VAL_DATE.day)
+        val = INVEST * (1 + y) ** k
+        ev.append((d, m if k == 3 else 0.0, val - prev, 0.0, None)); prev = val
+    return ev
 
-def regime_rate(b, regime):
-    _, slab, l125, l10 = b
-    return {"s76": slab, "ltcg125": l125, "ltcg10": l10}[regime]
 
-def breakeven_nifty(target_irr, rate):
-    """Nifty 3y return at which MLD after-tax IRR equals target."""
-    return ((1 + target_irr) ** T - 1) / (MLD_PART * (1 - rate))
+def tfb_flows(after, conv="oct"):
+    md = TFB_MATURITY
+    out, cpn = [], TFB_COUPON * FV
+    if conv == "oct":
+        mo, dy = TFB_COUPON_MONTH_DAY
+        for y in range(after.year, md.year):
+            d = date(y, mo, dy)
+            if d > after:
+                out.append((d, cpn))
+        out.append((md, FV + cpn * (md - date(md.year - 1, mo, dy)).days / 365.0))
+    else:                                               # 9 March convention (sensitivity)
+        for y in range(after.year, md.year + 1):
+            d = date(y, md.month, md.day)
+            if d > after:
+                out.append((d, cpn + (FV if d == md else 0.0)))
+    return out
 
-# ----------------------------------------------------------------------------- run
-out = {"inputs": {k: v for k, v in globals().items()
-                  if k.isupper() and isinstance(v, (int, float, list, str))}}
 
-# 1. scenario grid
-grid = []
-for b in BRACKETS:
-    name, slab, l125, l10 = b
-    row = {"bracket": name, "slab": slab,
-           "A_ncd_annual": ncd_annual(slab),
-           "B_ncd_cumulative": ncd_cumulative(slab),
-           "C_taxfree": tfb(l125)[0]}
-    for R in NIFTY_SCEN:
-        for g in REGIMES:
-            row[f"D_mld_{g}_{R:+.0%}"] = mld_after_tax(R, regime_rate(b, g))
-    grid.append(row)
-out["grid"] = grid
+def tfb_accrued(on, conv="oct"):
+    if conv == "oct":
+        mo, dy = TFB_COUPON_MONTH_DAY
+        last = date(on.year if on >= date(on.year, mo, dy) else on.year - 1, mo, dy)
+    else:
+        md = TFB_MATURITY
+        last = date(on.year if on >= date(on.year, md.month, md.day) else on.year - 1, md.month, md.day)
+    return TFB_COUPON * FV * (on - last).days / 365.0
 
-_, p0, p1 = tfb(0.13)
-out["tfb_prices"] = {"buy": p0, "sell": p1}
-out["pretax"] = {"A": NCD_COUPON, "B": ncd_cumulative_pretax(),
-                 "C": tfb(0.0)[0],
-                 "D": {f"{R:+.0%}": mld_after_tax(R, 0.0) for R in NIFTY_SCEN}}
 
-# 2. break-even Nifty returns vs NCD (annual) after tax
-be = []
-for b in BRACKETS:
-    target = ncd_annual(b[1])
-    be.append({"bracket": b[0], "ncd_at": target,
-               **{g: breakeven_nifty(target, regime_rate(b, g)) for g in REGIMES}})
-out["breakeven"] = be
+def tfb_dirty(on, ytm, conv="oct"):
+    return sum(c / (1 + ytm) ** ((d - on).days / 365.0) for d, c in tfb_flows(on, conv))
 
-# 3. tax wedge: MLD (Nifty +25%) vs NCD, after-tax IRR difference in bp
-wedge = []
-for b in BRACKETS:
-    w = {"bracket": b[0]}
-    for g in REGIMES:
-        w[g] = (mld_after_tax(0.25, regime_rate(b, g)) - ncd_annual(b[1])) * 1e4
-    wedge.append(w)
-out["wedge_bp_at_nifty_plus25"] = wedge
 
-# 4. issuer economics: fair participation
+def tfb_clean(on, ytm, conv="oct"):
+    return tfb_dirty(on, ytm, conv) - tfb_accrued(on, conv)
+
+
+def tfb_after_tax(base, y_buy=TFB_YTM, y_sell=TFB_YTM, conv="oct", offset=True):
+    """Buy dirty at VAL_DATE, sell dirty at END_DATE. Coupons exempt. The capital gain/loss is
+    computed on clean prices (accrued interest is part of the exempt coupon), is long-term
+    (held > 12 months, listed) and taxed at 12.5% under s.197; a loss is set off against the
+    investor's other long-term gains if offset=True."""
+    pb, ps = tfb_dirty(VAL_DATE, y_buy, conv), tfb_dirty(END_DATE, y_sell, conv)
+    gain = (tfb_clean(END_DATE, y_sell, conv) - tfb_clean(VAL_DATE, y_buy, conv)) * SCALE
+    flows = [(VAL_DATE, -pb * SCALE)]
+    flows += [(d, c * SCALE) for d, c in tfb_flows(VAL_DATE, conv) if d <= END_DATE]
+    if gain >= 0:
+        tax = incremental_tax(base, add_special=gain, special_rate=LTCG_RATE)
+    else:
+        tax = -(-gain) * marginal_rates(base)[1] if offset else 0.0
+    flows.append((END_DATE, ps * SCALE - tax))
+    return xirr(flows), pb, ps, gain
+
+
+# ---------------------------------------------------------------- D: the MLD
+def mld_value(R_avg, part):
+    """Redemption per Rs 10 lakh; R_avg = averaged final level / initial - 1."""
+    return INVEST * (1 + part * max(0.0, R_avg))
+
+
+def mld_tax(gain, base, regime):
+    if gain <= 0:
+        return 0.0
+    if regime == "s76":
+        return incremental_tax(base, add_normal=gain)
+    return incremental_tax(base, add_special=gain, special_rate=REG_RATE[regime])
+
+
+def mld_irr(R_avg, part, base, regime):
+    v = mld_value(R_avg, part)
+    net = v - mld_tax(v - INVEST, base, regime)
+    return (net / INVEST) ** (1 / 3.0) - 1
+
+
+def irr_events(events, base, timing="paid"):
+    return xirr([(VAL_DATE, -INVEST)] + after_tax(events, base, timing))
+
+
+# ============================================================== market calibration
+logr = np.diff(np.log(NC))
+mu_d, sd_d = logr.mean(), logr.std(ddof=1)
+HIST = dict(start=str(ND[0]), end=str(ND[-1]), n=int(len(logr)),
+            mu_log_ann=float(mu_d * 252), vol_ann=float(sd_d * math.sqrt(252)),
+            cagr=float((NC[-1] / NC[0]) ** (365 / (ND[-1] - ND[0]).days) - 1))
+cut = ND[-1] - timedelta(days=365 * VOL_WINDOW_YEARS)
+w = logr[ND[1:] > cut]
+VOL10 = float(w.std(ddof=1) * math.sqrt(252))
+VIX_NOW = float(VC[-1]); VIX_AVG10 = float(VC[VD > cut].mean())
+NIFTY_NOW, NIFTY_NOW_DATE = float(NC[-1]), ND[-1]
+
+# ---------------------------------------------------------------- issuer pricing (risk-neutral)
+R_CONT = math.log(1 + GSEC3)
+Q_CONT = math.log(1 + DIV_YIELD)
+T_OBS = [m / 12 for m in MLD_OBS_MONTHS]
+rng = np.random.default_rng(SEED)
+
+
+def rn_avg_call(sigma, r=R_CONT, q=Q_CONT, n=400_000, seed=SEED):
+    """Value (per 1 of notional) of max(0, avg(S_t1, S_t2)/S0 - 1) under GBM, with standard error."""
+    g = np.random.default_rng(seed)
+    t1, t2 = T_OBS
+    z1, z2 = g.standard_normal(n), g.standard_normal(n)
+    x1 = (r - q - 0.5 * sigma ** 2) * t1 + sigma * math.sqrt(t1) * z1
+    x2 = x1 + (r - q - 0.5 * sigma ** 2) * (t2 - t1) + sigma * math.sqrt(t2 - t1) * z2
+    pay = np.maximum(0.5 * (np.exp(x1) + np.exp(x2)) - 1.0, 0.0) * math.exp(-r * t2)
+    return float(pay.mean()), float(pay.std(ddof=1) / math.sqrt(n))
+
+
 def bs_call(S, K, r, q, s, t):
     d1 = (math.log(S / K) + (r - q + 0.5 * s * s) * t) / (s * math.sqrt(t))
-    d2 = d1 - s * math.sqrt(t)
-    return S * math.exp(-q * t) * norm.cdf(d1) - K * math.exp(-r * t) * norm.cdf(d2)
+    return S * math.exp(-q * t) * norm.cdf(d1) - K * math.exp(-r * t) * norm.cdf(d1 - s * math.sqrt(t))
 
-zcb = FV / (1 + ISSUER_FUNDING) ** T
-call = bs_call(FV, FV, RF_CONT, DIV_YIELD, SIGMA, T)
-budget = FV - zcb
-budget_net = FV * (1 - DIST_FEE) - zcb
-out["issuer"] = {"zcb_pv": zcb, "option_budget": budget, "atm_call": call,
-                 "fair_participation_gross": budget / call,
-                 "fair_participation_net_fee": budget_net / call,
-                 "implied_margin_at_130pct": budget - MLD_PART * call}
 
-# 5. Monte Carlo
-rng = np.random.default_rng(SEED)
-Z = rng.standard_normal(N_SIM)
-R = np.exp((MU - 0.5 * MC_SIGMA ** 2) * T + MC_SIGMA * math.sqrt(T) * Z) - 1
-mc = []
-for b in BRACKETS:
-    ncd = ncd_annual(b[1])
+def fair_participation(sigma, funding, fee=STRUCT_FEE):
+    zcb = 1 / (1 + funding) ** 3
+    c, _ = rn_avg_call(sigma)
+    return (1 - zcb - fee) / c, zcb, c
+
+
+SIGMA = VOL10
+PART, ZCB, CALL_AVG = fair_participation(SIGMA, AA3)
+issuer = {"sigma": SIGMA, "r_cont": R_CONT, "q_cont": Q_CONT, "funding_AA3": AA3, "zcb": ZCB,
+          "avg_call": CALL_AVG, "atm_call_bs_3y": bs_call(1, 1, R_CONT, Q_CONT, SIGMA, 3),
+          "fee": STRUCT_FEE, "budget": 1 - ZCB - STRUCT_FEE, "participation": PART,
+          "participation_gross": (1 - ZCB) / CALL_AVG}
+issuer["grid"] = [{"sigma": s, **{k: fair_participation(s, f)[0] for k, f in
+                                  (("AAA", AAA3), ("AA", AA3), ("A", A3))}}
+                  for s in (0.13, 0.16, SIGMA, 0.19, 0.22)]
+
+# ============================================================== 1. deterministic grid by investor
+SCEN = [-0.20, 0.0, 0.10, 0.25, 0.40, 0.60]
+grid = []
+for base, lab in zip(INVESTORS, INVESTOR_LABELS):
+    slab, l125, l10 = marginal_rates(base)
+    row = {"investor": lab, "base": base, "mr_slab": slab, "mr_ltcg125": l125, "mr_ltcg10": l10,
+           "A": irr_events(ncd_annual_events(), base),
+           "B": irr_events(ncd_cum_events(), base),
+           "C": tfb_after_tax(base)[0]}
+    for R in SCEN:
+        for g in REGIMES:
+            row[f"D_{g}_{R:+.0%}"] = mld_irr(R, PART, base, g)
+    grid.append(row)
+pretax = {"A": irr_events(ncd_annual_events(), 0), "B": (NCD_CUM_MATURITY / FV) ** (1 / 3) - 1,
+          "C": tfb_after_tax(0, offset=False)[0],
+          "D": {f"{R:+.0%}": mld_irr(R, PART, 0, "s76") for R in SCEN}}
+# for a zero-tax reference use an investor with no other income
+pretax["A"] = xirr([(VAL_DATE, -INVEST)] + [(d, c) for d, c, *_ in ncd_annual_events()])
+pretax["C"] = xirr([(VAL_DATE, -tfb_dirty(VAL_DATE, TFB_YTM) * SCALE)] +
+                   [(d, c * SCALE) for d, c in tfb_flows(VAL_DATE) if d <= END_DATE] +
+                   [(END_DATE, tfb_dirty(END_DATE, TFB_YTM) * SCALE)])
+_, TFB_PB, TFB_PS, TFB_GAIN = tfb_after_tax(INVESTORS[2])
+
+# ============================================================== 2. break-even averaged Nifty return vs A
+be = []
+for base, lab in zip(INVESTORS, INVESTOR_LABELS):
+    target = irr_events(ncd_annual_events(), base)
+    row = {"investor": lab, "ncd_at": target}
     for g in REGIMES:
-        rate = regime_rate(b, g)
-        v = FV * (1 + MLD_PART * np.maximum(R, 0))
-        at = ((v - rate * (v - FV)) / FV) ** (1 / T) - 1
-        mc.append({"bracket": b[0], "regime": g, "mean_irr": float(at.mean()),
-                   "median_irr": float(np.median(at)),
-                   "p5": float(np.percentile(at, 5)),
-                   "prob_beats_ncd": float((at > ncd).mean()),
-                   "ncd_at": ncd})
-out["monte_carlo"] = mc
-out["mc_prob_nifty_nonpositive"] = float((R <= 0).mean())
-out["mc_nifty_median_3y"] = float(np.median(R))
+        row[g] = brentq(lambda R: mld_irr(R, PART, base, g) - target, 0.0, 5.0)
+    be.append(row)
 
-# 6. Real back-test: InCred MLD (legacy holder caught by s.50AA)
-yrs = (BT_END - BT_START).days / 365.0
-gross_ret = MLD_PART * (BT_NIFTY_FINAL / BT_NIFTY_INITIAL - 1)
-gain = BT_FACE * gross_ret
-bt = {"years": yrs, "nifty_ret": BT_NIFTY_FINAL / BT_NIFTY_INITIAL - 1,
-      "gross_ret": gross_ret, "gain": gain,
-      "gross_cagr": (1 + gross_ret) ** (1 / yrs) - 1, "rows": []}
-for b in BRACKETS[1:]:
-    exp_tax, act_tax = b[3] * gain, b[1] * gain
-    bt["rows"].append({
-        "bracket": b[0], "expected_tax_10pct": exp_tax, "actual_tax_50AA": act_tax,
-        "extra_tax": act_tax - exp_tax,
-        "cagr_expected": ((BT_FACE + gain - exp_tax) / BT_FACE) ** (1 / yrs) - 1,
-        "cagr_actual": ((BT_FACE + gain - act_tax) / BT_FACE) ** (1 / yrs) - 1})
-out["backtest"] = bt
+wedge = [{"investor": lab, **{g: (mld_irr(0.25, PART, b, g) - irr_events(ncd_annual_events(), b)) * 1e4
+                              for g in REGIMES}} for b, lab in zip(INVESTORS, INVESTOR_LABELS)]
 
-# 7. Sensitivity: tax-free bond exit yield
-out["tfb_sens"] = [{"exit_yield": y, "irr_13pct": tfb(0.13, y)[0],
-                    "price_exit": tfb_price(SELL, y)} for y in (0.050, 0.056, 0.065, 0.075)]
+# ============================================================== 3. Monte Carlo (real-world)
+N = N_SIM
+blocks_needed = int(round(MLD_OBS_MONTHS[-1] / 12 * 252 / BLOCK_DAYS))       # 12 blocks of 63 days
+blk_obs1 = int(round(MLD_OBS_MONTHS[0] / 12 * 252 / BLOCK_DAYS))             # 10 blocks
+cs = np.concatenate([[0.0], np.cumsum(logr)])
+starts = rng.integers(0, len(logr) - BLOCK_DAYS, size=(N, blocks_needed))
+bsum = cs[starts + BLOCK_DAYS] - cs[starts]
+x1, x2 = bsum[:, :blk_obs1].sum(1), bsum.sum(1)
+R_boot = 0.5 * (np.exp(x1) + np.exp(x2)) - 1
+z1, z2 = rng.standard_normal(N), rng.standard_normal(N)
+t1, t2 = T_OBS
+g1 = mu_d * 252 * t1 + sd_d * math.sqrt(252 * t1) * z1
+g2 = g1 + mu_d * 252 * (t2 - t1) + sd_d * math.sqrt(252 * (t2 - t1)) * z2
+R_gbm = 0.5 * (np.exp(g1) + np.exp(g2)) - 1
+# overlapping historical 3-year (point-to-point and averaged) returns, for the figure
+lag36, lag30 = 756, 630
+R_hist = NC[lag36:] / NC[:-lag36] - 1
+R_hist_avg = 0.5 * (NC[lag30:len(NC) - (lag36 - lag30)] + NC[lag36:]) / NC[:-lag36] - 1
 
+# tax lookup tables (tax is piecewise linear in the gain) -> fast vectorised after-tax values
+GAIN_GRID = np.linspace(0, INVEST * PART * 4, 4001)
+default_flag = rng.random(N) < CDR3["AA"]
+default_t = rng.uniform(0.25, 3.0, N)
+
+
+def mc_stats(R, base, regime):
+    tax_tab = np.array([mld_tax(gv, base, regime) for gv in GAIN_GRID])
+    v = INVEST * (1 + PART * np.maximum(R, 0))
+    net = v - np.interp(v - INVEST, GAIN_GRID, tax_tab)
+    at = (net / INVEST) ** (1 / 3) - 1
+    at_d = np.where(default_flag, RECOVERY ** (1 / default_t) - 1, at)      # issuer default
+    return at, at_d
+
+
+def ncd_default_adjusted(events_fn, base, cdr, rec=RECOVERY):
+    """IRR of expected after-tax cash flows with constant hazard (CRISIL 3-yr CDR) and recovery
+    of rec x face at the next payment date. No tax relief is assumed on the credit loss."""
+    lam = -math.log(1 - cdr) / 3
+    flows = after_tax(events_fn(), base)
+    out, prev_t = [(VAL_DATE, -INVEST)], 0.0
+    for d, c in flows:
+        t = yf(d)
+        s_prev, s = math.exp(-lam * prev_t), math.exp(-lam * t)
+        out.append((d, s * c + (s_prev - s) * rec * INVEST)); prev_t = t
+    return xirr(out)
+
+
+mc = []
+for base, lab in zip(INVESTORS, INVESTOR_LABELS):
+    a_at = irr_events(ncd_annual_events(), base)
+    a_def = ncd_default_adjusted(ncd_annual_events, base, CDR3["AA"])
+    for src, R in (("bootstrap", R_boot), ("gbm", R_gbm)):
+        for g in REGIMES:
+            at, at_d = mc_stats(R, base, g)
+            mc.append({"investor": lab, "model": src, "regime": g, "ncd_at": a_at, "ncd_at_def": a_def,
+                       "mean": float(at.mean()), "median": float(np.median(at)), "p5": float(np.percentile(at, 5)),
+                       "p95": float(np.percentile(at, 95)), "prob_beats_ncd": float((at > a_at).mean()),
+                       "mean_def": float(at_d.mean()), "prob_beats_ncd_def": float((at_d > a_def).mean())})
+mc_summary = {"boot_median_R": float(np.median(R_boot)), "boot_p_nonpos": float((R_boot <= 0).mean()),
+              "gbm_median_R": float(np.median(R_gbm)), "gbm_p_nonpos": float((R_gbm <= 0).mean()),
+              "hist_median_R": float(np.median(R_hist_avg)), "hist_p_nonpos": float((R_hist_avg <= 0).mean()),
+              "hist_windows": int(len(R_hist_avg)), "n_sim": N, "default_rate_sim": float(default_flag.mean())}
+for b in be:
+    b["p_hist_above_s76"] = float((R_hist_avg > b["s76"]).mean())
+    b["p_hist_above_ltcg10"] = float((R_hist_avg > b["ltcg10"]).mean())
+
+# default-adjusted fixed income
+credit = []
+for base, lab in zip(INVESTORS, INVESTOR_LABELS):
+    credit.append({"investor": lab,
+                   "A": irr_events(ncd_annual_events(), base),
+                   "A_def": ncd_default_adjusted(ncd_annual_events, base, CDR3["AA"]),
+                   "B_def": ncd_default_adjusted(ncd_cum_events, base, CDR3["AA"]),
+                   "C": tfb_after_tax(base)[0]})
+
+# ============================================================== 4. back-test 1: InCred MLD 2021-24
+def rounded_avg(dates, step):
+    lv = []
+    for d in dates:
+        c, actual = close_on(d)
+        lv.append((str(d), str(actual), c, math.ceil(c / step) * step))
+    return lv, sum(x[3] for x in lv) / len(lv)
+
+
+b1 = I.BT1
+ini_lv, ini = rounded_avg(b1["initial_dates"], b1["round_up"])
+fin_lv, fin = rounded_avg(b1["final_dates"], b1["round_up"])
+perf = fin / ini - 1
+rules_2425 = {2024: RULES["2024-25"]}
+bt1 = {"initial_levels": ini_lv, "final_levels": fin_lv, "initial": ini, "final": fin, "nifty_perf": perf,
+       "years": (b1["maturity"] - b1["allot"]).days / 365.0, "rows": []}
+for pr in b1["pr"]:
+    coupon = pr * perf if fin > (1 + b1["min_coupon"]) * ini else b1["min_coupon"]
+    gain = coupon * INVEST
+    bt1[f"coupon_pr{int(pr*100)}"] = coupon
+    for base, lab in zip(INVESTORS, INVESTOR_LABELS):
+        r = RULES["2024-25"]
+        t_exp = incremental_tax(base, add_special=gain, special_rate=LTCG_RATE_OLD, rules=r)
+        t_125 = incremental_tax(base, add_special=gain, special_rate=LTCG_RATE, rules=r)
+        t_act = incremental_tax(base, add_normal=gain, rules=r)
+        x = lambda tax: xirr([(b1["allot"], -INVEST), (b1["maturity"], INVEST + gain - tax)])
+        bt1["rows"].append({"pr": pr, "investor": lab, "gain": gain, "tax_expected_10": t_exp,
+                            "tax_ltcg125": t_125, "tax_actual_50AA": t_act, "extra_tax": t_act - t_exp,
+                            "xirr_pretax": x(0), "xirr_expected": x(t_exp), "xirr_actual": x(t_act)})
+bt1["min_coupon_xirr"] = xirr([(b1["allot"], -INVEST), (b1["maturity"], INVEST * (1 + b1["min_coupon"]))])
+
+# ============================================================== 5. back-test 2: InCred 1.5x Accelerator 2024-26
+b2 = I.BT2
+i2 = [close_on(d) for d in b2["initial_dates"]]
+f2 = [close_on(d) for d in b2["final_dates"]]
+ini2, fin2 = np.mean([c for c, _ in i2]), np.mean([c for c, _ in f2])
+perf2 = fin2 / ini2 - 1
+pay2 = min(b2["cap"], b2["part"] * max(0.0, perf2))
+gain2 = pay2 * INVEST
+bt2 = {"initial_levels": [(str(d), c) for c, d in i2], "final_levels": [(str(d), c) for c, d in f2],
+       "initial": ini2, "final": fin2, "nifty_perf": perf2, "payoff": pay2,
+       "years": (b2["maturity"] - b2["allot"]).days / 365.0, "rows": []}
+for base, lab in zip(INVESTORS, INVESTOR_LABELS):
+    t_act = incremental_tax(base, add_normal=gain2)
+    t_125 = incremental_tax(base, add_special=gain2, special_rate=LTCG_RATE)
+    t_10 = incremental_tax(base, add_special=gain2, special_rate=LTCG_RATE_OLD)
+    x = lambda tax: xirr([(b2["allot"], -INVEST), (b2["maturity"], INVEST + gain2 - tax)])
+    bt2["rows"].append({"investor": lab, "tax_s76": t_act, "tax_ltcg125": t_125, "tax_ltcg10": t_10,
+                        "xirr_pretax": x(0), "xirr_s76": x(t_act), "xirr_ltcg125": x(t_125), "xirr_ltcg10": x(t_10)})
+bt2["nifty_ptp_xirr"] = (NIFTY_ON.get(b2["final_dates"][-1], fin2) / i2[0][0]) ** (1 / bt2["years"]) - 1
+
+# ============================================================== 6. sensitivities
+sens = {}
+mid = INVESTORS[2]                                                 # Rs 30 L investor (30% slab)
+sens["tfb_exit_yield"] = [{"exit_ytm": y, "irr_30L": tfb_after_tax(mid, y_sell=y)[0],
+                           "irr_30L_no_offset": tfb_after_tax(mid, y_sell=y, offset=False)[0]}
+                          for y in (TFB_YTM - 0.01, TFB_YTM, TFB_YTM + 0.01)]
+sens["tfb_buy_yield"] = [{"ytm": y, **{lab: tfb_after_tax(b, y_buy=y, y_sell=y)[0]
+                                       for b, lab in zip(INVESTORS, INVESTOR_LABELS)}}
+                         for y in (0.0525, TFB_YTM, 0.0665)]
+sens["tfb_march_convention"] = {lab: tfb_after_tax(b, conv="mar")[0] for b, lab in zip(INVESTORS, INVESTOR_LABELS)}
+sens["cum_accrual"] = {lab: {"receipt": irr_events(ncd_cum_events(), b), "accrual": irr_events(ncd_cum_events(True), b)}
+                       for b, lab in zip(INVESTORS, INVESTOR_LABELS)}
+sens["tds_timing"] = {lab: {"A_paid": irr_events(ncd_annual_events(), b),
+                            "A_tds": irr_events(ncd_annual_events(), b, "tds"),
+                            "D25_s76_paid": mld_irr(0.25, PART, b, "s76")}
+                      for b, lab in zip(INVESTORS, INVESTOR_LABELS)}
+sens["participation"] = [{"part": pt, **{lab: brentq(lambda R: mld_irr(R, pt, b, "s76")
+                                                      - irr_events(ncd_annual_events(), b), 0, 9)
+                                         for b, lab in zip(INVESTORS, INVESTOR_LABELS)}}
+                         for pt in (1.0, round(PART, 2), 1.5)]
+# lumpy-income effect: Rs 10 L investor, rebate cliff
+sens["rebate_cliff"] = {"mld_gain_at_25": INVEST * PART * 0.25,
+                        "tax_lump": incremental_tax(INVESTORS[0], add_normal=INVEST * PART * 0.25),
+                        "tax_if_spread": 3 * incremental_tax(INVESTORS[0], add_normal=INVEST * PART * 0.25 / 3)}
+
+# ============================================================== 7. worked example (Rs 30 L investor) for the paper
+def worked_example(base=INVESTORS[2], R=0.25):
+    ex = {"base": base}
+    rows = []
+    for d, cash, n, s, _ in ncd_annual_events():
+        t = incremental_tax(base, add_normal=n)
+        rows.append([str(d), cash, n, t, cash - t])
+    ex["A"] = {"rows": rows, "irr": irr_events(ncd_annual_events(), base)}
+    d, cash, n, s, _ = ncd_cum_events()[0]
+    t = incremental_tax(base, add_normal=n)
+    ex["B"] = {"rows": [[str(d), cash, n, t, cash - t]], "irr": irr_events(ncd_cum_events(), base)}
+    irr_c, pb, ps, gain = tfb_after_tax(base)
+    saving = -gain * marginal_rates(base)[1]
+    rows = [[str(VAL_DATE), -pb * SCALE, 0.0, 0.0, -pb * SCALE]]
+    rows += [[str(dd), c * SCALE, 0.0, 0.0, c * SCALE] for dd, c in tfb_flows(VAL_DATE) if dd <= END_DATE]
+    rows.append([str(END_DATE), ps * SCALE, gain, -saving, ps * SCALE + saving])
+    ex["C"] = {"rows": rows, "irr": irr_c, "clean_buy": tfb_clean(VAL_DATE, TFB_YTM), "clean_sell": tfb_clean(END_DATE, TFB_YTM),
+               "accrued_buy": tfb_accrued(VAL_DATE), "accrued_sell": tfb_accrued(END_DATE)}
+    v = mld_value(R, PART)
+    t = mld_tax(v - INVEST, base, "s76")
+    ex["D"] = {"R": R, "rows": [[str(END_DATE), v, v - INVEST, t, v - t]], "irr": mld_irr(R, PART, base, "s76"),
+               "irr_ltcg10": mld_irr(R, PART, base, "ltcg10"), "tax_ltcg10": mld_tax(v - INVEST, base, "ltcg10")}
+    return ex
+
+
+worked = worked_example()
+
+# ============================================================== write results
+out = {"inputs": {k: (str(v["value"]) if isinstance(v["value"], (date, dict, tuple, list)) else v["value"])
+                  for k, v in I.P.items()},
+       "market": {"hist": HIST, "vol10": VOL10, "vix_now": VIX_NOW, "vix_avg10": VIX_AVG10,
+                  "nifty_now": NIFTY_NOW, "nifty_now_date": str(NIFTY_NOW_DATE)},
+       "issuer": issuer, "part": PART, "grid": grid, "pretax": pretax,
+       "tfb": {"ytm": TFB_YTM, "dirty_buy": TFB_PB, "dirty_sell": TFB_PS,
+               "clean_buy": tfb_clean(VAL_DATE, TFB_YTM), "clean_sell": tfb_clean(END_DATE, TFB_YTM),
+               "cap_gain_per_10L": TFB_GAIN},
+       "breakeven": be, "wedge_bp_at_plus25": wedge, "monte_carlo": mc, "mc_summary": mc_summary,
+       "credit": credit, "backtest1": bt1, "backtest2": bt2, "sensitivity": sens, "worked": worked}
 with open(os.path.join(HERE, "results.json"), "w") as f:
-    json.dump(out, f, indent=2, default=str)
+    json.dump(out, f, indent=1, default=str)
+with open(os.path.join(ROOT, "data", "parameters.csv"), "w", newline="", encoding="utf-8") as f:
+    wtr = csv.writer(f); wtr.writerow(["parameter", "value", "unit", "source_id", "note"])
+    for k, v in I.P.items():
+        wtr.writerow([k, v["value"], v["unit"], v["source"], v["note"]])
 
-# ----------------------------------------------------------------------------- figures
+# ============================================================== figures
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-C = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac"]
-plt.rcParams.update({"font.family": "serif", "font.size": 9, "axes.spines.top": False,
-                     "axes.spines.right": False, "axes.edgecolor": "#888",
-                     "axes.grid": True, "grid.color": "#e6e6e6", "grid.linewidth": 0.6})
+# palette of the BTP report: forest, moss, sage, grey, charcoal
+C = ["#2B5748", "#618764", "#9CB080", "#8C8C8C", "#273338", "#7D8F69"]
+plt.rcParams.update({"font.family": "serif", "font.serif": ["Times New Roman"], "font.size": 9.5, "axes.spines.top": False,
+                     "axes.spines.right": False, "axes.edgecolor": "#888", "axes.grid": True,
+                     "grid.color": "#DDE3D6", "grid.linewidth": 0.6, "axes.axisbelow": True})
+labs = [l.replace("Rs ", "₹") for l in INVESTOR_LABELS]
+x = np.arange(len(labs))
 
-# Fig 1: after-tax IRR by bracket (MLD at Nifty +25%, current law)
-labs = ["Nil", "10% slab", "20% slab", "30% slab", "30% + 15% SC\n(> Rs 1 Cr)", "30% + 25% SC\n(> Rs 2 Cr)"]
-series = [("A  NCD annual (9.65%)", [r["A_ncd_annual"] for r in grid]),
-          ("B  NCD cumulative", [r["B_ncd_cumulative"] for r in grid]),
-          ("C  NHAI tax-free bond", [r["C_taxfree"] for r in grid]),
-          ("D  MLD, Nifty +25%, s.76", [r["D_mld_s76_+25%"] for r in grid])]
 fig, ax = plt.subplots(figsize=(7.2, 3.4))
-x = np.arange(len(labs)); w = 0.19
+series = [("A  NCD, annual (9.10%)", [r["A"] for r in grid]), ("B  NCD, cumulative", [r["B"] for r in grid]),
+          ("C  NHAI tax-free bond", [r["C"] for r in grid]), ("D  MLD, Nifty +25%, s.76", [r["D_s76_+25%"] for r in grid])]
+wd = 0.19
 for i, (n, v) in enumerate(series):
-    ax.bar(x + (i - 1.5) * w, np.array(v) * 100, w - 0.02, label=n, color=C[i], zorder=3)
-ax.set_xticks(x, labs); ax.set_ylabel("After-tax IRR (% p.a.)")
-ax.set_ylim(0, 12.5)
+    ax.bar(x + (i - 1.5) * wd, np.array(v) * 100, wd - 0.02, label=n, color=C[[0, 1, 3, 4][i]], zorder=3)
+ax.set_xticks(x, labs); ax.set_xlabel("Investor's other taxable income (per year)")
+ax.set_ylabel("After-tax IRR (% p.a.)"); ax.set_ylim(0, 13)
 ax.legend(frameon=False, ncol=2, fontsize=8, loc="upper right")
-ax.set_title("Figure 1. After-tax IRR by investor bracket, 3-year horizon", loc="left", fontsize=10)
-fig.tight_layout(); fig.savefig(os.path.join(FIG, "fig1_irr_by_bracket.png"), dpi=220); plt.close(fig)
+fig.tight_layout(); fig.savefig(os.path.join(FIG, "fig1_irr_by_investor.png"), dpi=220); plt.close(fig)
 
-# Fig 2: MLD after-tax IRR vs Nifty return, 30%+15% SC investor
-b = BRACKETS[4]
+fig, ax = plt.subplots(figsize=(7.2, 3.2))
+for i, g in enumerate(["ltcg10", "ltcg125", "s76"]):
+    ax.bar(x + (i - 1) * 0.26, [r[g] * 100 for r in be], 0.24, color=[C[3], C[2], C[0]][i], label=REGIMES[g], zorder=3)
+ax.set_xticks(x, labs); ax.set_ylabel("Break-even 3-yr Nifty return (%)")
+ax.set_xlabel("Investor's other taxable income (per year)")
+ax.set_ylim(0, max(r["s76"] for r in be) * 100 * 1.35)
+ax.legend(frameon=False, fontsize=8, loc="upper center", ncol=2)
+fig.tight_layout(); fig.savefig(os.path.join(FIG, "fig2_breakeven.png"), dpi=220); plt.close(fig)
+
+b = INVESTORS[4]
 Rs = np.linspace(-0.3, 0.8, 200)
 fig, ax = plt.subplots(figsize=(7.2, 3.4))
 for i, g in enumerate(["ltcg10", "ltcg125", "s76"]):
-    ax.plot(Rs * 100, [mld_after_tax(r, regime_rate(b, g)) * 100 for r in Rs], lw=2,
-            color=C[[3, 2, 1][i]], label="MLD - " + REGIMES[g])
-ax.axhline(ncd_annual(b[1]) * 100, color=C[0], lw=2, ls="--", label="NCD annual, after tax")
-ax.axhline(tfb(b[2])[0] * 100, color="#666", lw=1.5, ls=":", label="NHAI tax-free bond")
-ax.set_xlabel("Nifty 50 price return over 3 years (%)"); ax.set_ylabel("After-tax IRR (% p.a.)")
+    ax.plot(Rs * 100, [mld_irr(r, PART, b, g) * 100 for r in Rs], lw=2, color=[C[3], C[2], C[0]][i],
+            label="MLD: " + REGIMES[g])
+ax.axhline(irr_events(ncd_annual_events(), b) * 100, color=C[4], lw=1.8, ls="--", label="A  NCD annual, after tax")
+ax.axhline(tfb_after_tax(b)[0] * 100, color="#555", lw=1.4, ls=":", label="C  NHAI tax-free bond")
+ax.set_xlabel("Nifty 50 return over 3 years, averaged final fixing (%)"); ax.set_ylabel("After-tax IRR (% p.a.)")
 ax.legend(frameon=False, fontsize=8, loc="upper left")
-ax.set_title("Figure 3. MLD payoff after tax vs fixed income - investor with income > Rs 1 crore",
-             loc="left", fontsize=10)
 fig.tight_layout(); fig.savefig(os.path.join(FIG, "fig3_mld_payoff.png"), dpi=220); plt.close(fig)
 
-# Fig 3: break-even Nifty return
 fig, ax = plt.subplots(figsize=(7.2, 3.2))
-for i, g in enumerate(["ltcg10", "ltcg125", "s76"]):
-    ax.bar(x + (i - 1) * 0.26, [r[g] * 100 for r in be], 0.24, color=C[[3, 2, 1][i]],
-           label=REGIMES[g], zorder=3)
-ax.set_xticks(x, labs); ax.set_ylabel("Break-even Nifty 3y return (%)")
-ax.set_ylim(0, 34)
-ax.legend(frameon=False, fontsize=8, loc="upper center", ncol=2)
-ax.set_title("Figure 2. Nifty return an MLD needs to match the NCD after tax", loc="left", fontsize=10)
-fig.tight_layout(); fig.savefig(os.path.join(FIG, "fig2_breakeven.png"), dpi=220); plt.close(fig)
+ax.hist(R_hist_avg * 100, bins=70, color=C[2], edgecolor="white", linewidth=0.3, zorder=3,
+        label=f"Historical 3-yr Nifty returns ({len(R_hist_avg):,} overlapping windows, {ND[0].year}-{ND[-1].year})")
+s76_be = np.mean([r["s76"] for r in be]) * 100
+ax.axvline(s76_be, color=C[0], lw=2, label=f"Break-even, current law (~{s76_be:.0f}%)")
+ax.axvline(be[-1]["ltcg10"] * 100, color=C[3], lw=2, ls="--", label=f"Break-even, pre-2023 law, ₹3 Cr investor ({be[-1]['ltcg10']*100:.0f}%)")
+ax.axvline(0, color="#555", lw=1, ls=":")
+ax.set_xlabel("3-year Nifty 50 price return, averaged final fixing (%)"); ax.set_ylabel("Number of windows")
+ax.set_ylim(0, ax.get_ylim()[1] * 1.55)
+ax.legend(frameon=False, fontsize=7.5, loc="upper right")
+fig.tight_layout(); fig.savefig(os.path.join(FIG, "fig4_hist_returns.png"), dpi=220); plt.close(fig)
 
-# ----------------------------------------------------------------------------- Excel
+fig, ax = plt.subplots(figsize=(7.2, 3.2))
+rows100 = [r for r in bt1["rows"] if r["pr"] == 1.0]
+ax.bar(x - 0.2, [r["xirr_expected"] * 100 for r in rows100], 0.38, color=C[3], label="Tax expected at purchase (LTCG 10%)", zorder=3)
+ax.bar(x + 0.2, [r["xirr_actual"] * 100 for r in rows100], 0.38, color=C[0], label="Tax actually due (s.50AA, slab)", zorder=3)
+ax.axhline(rows100[0]["xirr_pretax"] * 100, color="#555", lw=1, ls=":", label="Pre-tax XIRR")
+ax.set_xticks(x, labs); ax.set_ylabel("After-tax XIRR (% p.a.)"); ax.set_xlabel("Investor's other taxable income (per year)")
+ax.set_ylim(0, rows100[0]["xirr_pretax"] * 100 * 1.25)
+ax.legend(frameon=False, fontsize=8, loc="upper right", ncol=1)
+fig.tight_layout(); fig.savefig(os.path.join(FIG, "fig5_backtest_incred2021.png"), dpi=220); plt.close(fig)
+
+for old in ("fig1_irr_by_bracket.png",):
+    p_old = os.path.join(FIG, old)
+    if os.path.exists(p_old):
+        os.remove(p_old)
+
+# ============================================================== Excel workbook
 from openpyxl import Workbook
-from openpyxl.styles import Font, PatternFill
+from openpyxl.styles import Font, PatternFill, Alignment
 wb = Workbook(); ws = wb.active; ws.title = "Inputs"
-hdr = Font(bold=True); fill = PatternFill("solid", fgColor="DDEBF7")
-ws.append(["Parameter", "Value", "Source / note"]); [setattr(c, "font", hdr) for c in ws[1]]
-for k, v, s in [
-    ("NCD coupon (Series 6, 36m annual)", NCD_COUPON, "Muthoot Fincorp Tranche V prospectus, Apr-2025"),
-    ("NCD cumulative maturity (Series 10)", NCD_CUM_MATURITY, "Same, per Rs 1,000"),
-    ("NHAI tax-free coupon", TFB_COUPON, "NHAI Tranche II term sheet, ISIN INE906B07EO8"),
-    ("NHAI YTM at purchase / exit", TFB_YIELD_BUY, "Assumption"),
-    ("MLD participation", MLD_PART, "InCred 1.3x Nifty MLD (2021)"),
-    ("Horizon (years)", T, "Common horizon"),
-    ("Risk-free (cont.)", RF_CONT, "Assumption"), ("Nifty dividend yield", DIV_YIELD, "Assumption"),
-    ("Volatility", SIGMA, "Assumption"), ("MC drift", MU, "Assumption"),
-    ("Distribution fee", DIST_FEE, "Assumption")]:
-    ws.append([k, v, s])
-ws2 = wb.create_sheet("Brackets")
-ws2.append(["Bracket", "Slab incl. cess", "LTCG 12.5% eff.", "LTCG 10% eff."])
-for b in BRACKETS: ws2.append(list(b))
-ws3 = wb.create_sheet("After-tax IRR grid")
-keys = list(grid[0].keys()); ws3.append(keys)
-for r in grid: ws3.append([r[k] for k in keys])
-ws4 = wb.create_sheet("Breakeven"); ws4.append(list(be[0].keys()))
-for r in be: ws4.append(list(r.values()))
-ws5 = wb.create_sheet("Monte Carlo"); ws5.append(list(mc[0].keys()))
-for r in mc: ws5.append(list(r.values()))
-ws6 = wb.create_sheet("InCred backtest"); ws6.append(list(bt["rows"][0].keys()))
-for r in bt["rows"]: ws6.append(list(r.values()))
-ws6.append([]); ws6.append(["Nifty avg initial", BT_NIFTY_INITIAL]); ws6.append(["Nifty avg final", BT_NIFTY_FINAL])
-ws6.append(["Gross return", gross_ret]); ws6.append(["Years", yrs]); ws6.cell(ws6.max_row, 2).number_format = "0.00"
-ws7 = wb.create_sheet("Issuer pricing")
-for k, v in out["issuer"].items(): ws7.append([k, v])
+ws.append(["Parameter", "Value", "Unit", "Source id", "Note"])
+for k, v in I.P.items():
+    val = v["value"]
+    ws.append([k, val if isinstance(val, (int, float)) else str(val), v["unit"], v["source"], v["note"]])
+src = wb.create_sheet("Sources")
+with open(os.path.join(ROOT, "data", "sources.csv"), encoding="utf-8") as f:
+    for r in csv.reader(f):
+        src.append(r)
+
+
+def sheet(name, rows):
+    s = wb.create_sheet(name)
+    if not rows:
+        return s
+    s.append(list(rows[0].keys()))
+    for r in rows:
+        s.append([v if isinstance(v, (int, float, str)) else str(v) for v in r.values()])
+    return s
+
+
+sheet("After-tax IRR grid", grid)
+sheet("Breakeven", be)
+sheet("Monte Carlo", mc)
+sheet("Credit-adjusted", credit)
+sheet("Backtest InCred 2021", bt1["rows"])
+sheet("Backtest Accelerator", bt2["rows"])
+sheet("Issuer pricing", issuer["grid"])
+s = wb.create_sheet("Market data")
+for k, v in {**HIST, "vol10": VOL10, "vix_now": VIX_NOW, "vix_avg10": VIX_AVG10, "nifty_now": NIFTY_NOW}.items():
+    s.append([k, v])
+for k, v in {k: v for k, v in issuer.items() if k != "grid"}.items():
+    s.append([k, v])
 for s in wb.worksheets:
-    for c in s[1]: c.font = hdr; c.fill = fill
-    for col in s.columns: s.column_dimensions[col[0].column_letter].width = 22
+    for c in s[1]:
+        c.font = Font(bold=True); c.fill = PatternFill("solid", fgColor="DCE6F1")
+    for col in s.columns:
+        s.column_dimensions[col[0].column_letter].width = 20
     for row in s.iter_rows(min_row=2):
         for c in row:
-            if c.number_format == "0.00": continue
-            if isinstance(c.value, float) and abs(c.value) < 5: c.number_format = "0.00%"
-            elif isinstance(c.value, float): c.number_format = "#,##0.00"
+            if isinstance(c.value, float):
+                c.number_format = "0.00%" if abs(c.value) < 5 else "#,##0.00"
 wb.save(os.path.join(HERE, "Model_Results.xlsx"))
-print(json.dumps({k: out[k] for k in ("pretax", "tfb_prices", "breakeven", "wedge_bp_at_nifty_plus25",
-                                     "issuer", "backtest", "tfb_sens")}, indent=1, default=str))
-print("grid", json.dumps(grid, indent=0)[:3000])
-print("mc", json.dumps([m for m in mc if m["bracket"] in ("20% slab", "30% + 15% SC (>1 Cr)")], indent=0))
-print("P(R<=0)", out["mc_prob_nifty_nonpositive"], "median", out["mc_nifty_median_3y"])
+
+print(f"participation {PART:.3f} (gross {issuer['participation_gross']:.3f}), sigma {SIGMA:.4f}, "
+      f"avg call {CALL_AVG:.4f}, zcb {ZCB:.4f}")
+print("hist", json.dumps(HIST)); print("VIX now", VIX_NOW, "avg10", round(VIX_AVG10, 2))
+for r in grid:
+    print(f"{r['investor']:>9} A {r['A']:.4f} B {r['B']:.4f} C {r['C']:.4f} D+25 {r['D_s76_+25%']:.4f} "
+          f"mr {r['mr_slab']:.4f}/{r['mr_ltcg125']:.4f}")
+for r in be:
+    print(f"BE {r['investor']:>9} s76 {r['s76']:.4f} l125 {r['ltcg125']:.4f} l10 {r['ltcg10']:.4f} "
+          f"p_hist {r['p_hist_above_s76']:.3f}/{r['p_hist_above_ltcg10']:.3f}")
+print("mc", json.dumps(mc_summary))
+for m in mc:
+    if m["model"] == "bootstrap" and m["regime"] in ("s76", "ltcg10"):
+        print(f"MC {m['investor']:>9} {m['regime']:7} med {m['median']:.4f} P {m['prob_beats_ncd']:.3f} "
+              f"Pdef {m['prob_beats_ncd_def']:.3f} p5 {m['p5']:.4f}")
+print("bt1", bt1["initial"], bt1["final"], round(bt1["nifty_perf"], 4), "minXIRR", round(bt1["min_coupon_xirr"], 4))
+for r in bt1["rows"]:
+    if r["pr"] == 1.0:
+        print("  ", r["investor"], round(r["xirr_pretax"], 4), round(r["xirr_expected"], 4), round(r["xirr_actual"], 4), round(r["extra_tax"]))
+print("bt2", round(ini2, 2), round(fin2, 2), round(perf2, 4), "payoff", round(pay2, 4))
+for r in bt2["rows"]:
+    print("  ", r["investor"], round(r["xirr_pretax"], 4), round(r["xirr_s76"], 4), round(r["xirr_ltcg10"], 4))
+print("credit", json.dumps(credit[2])); print("tfb", json.dumps(out["tfb"]))
+print("sens", json.dumps(sens, default=str)[:1500])
