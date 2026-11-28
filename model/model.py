@@ -32,8 +32,8 @@ FIG = os.path.join(ROOT, "figures")
 os.makedirs(FIG, exist_ok=True)
 SCALE = INVEST / FV                      # Rs 10 lakh = 1,000 units of Rs 1,000
 REGIMES = {"s76": "Current law: s.76 (slab rates)",
-           "ltcg125": "Counterfactual: LTCG 12.5% (s.197)",
-           "ltcg10": "Pre-2023 law: LTCG 10% (old s.112)"}
+           "ltcg125": "Counterfactual: 12.5% (s.197 rate)",
+           "ltcg10": "Counterfactual: 10% (pre-2023 rate)"}
 REG_RATE = {"ltcg125": LTCG_RATE, "ltcg10": LTCG_RATE_OLD}
 
 
@@ -152,20 +152,22 @@ def tfb_clean(on, ytm, conv="oct"):
     return tfb_dirty(on, ytm, conv) - tfb_accrued(on, conv)
 
 
-def tfb_after_tax(base, y_buy=TFB_YTM, y_sell=TFB_YTM, conv="oct", offset=True):
+def tfb_after_tax(base, y_buy=TFB_YTM, y_sell=TFB_YTM, conv="oct", offset=False):
     """Buy dirty at VAL_DATE, sell dirty at END_DATE. Coupons exempt. The capital gain/loss is
     computed on clean prices (accrued interest is part of the exempt coupon), is long-term
     (held > 12 months, listed) and taxed at 12.5% under s.197; a loss is set off against the
     investor's other long-term gains if offset=True."""
     pb, ps = tfb_dirty(VAL_DATE, y_buy, conv), tfb_dirty(END_DATE, y_sell, conv)
-    gain = (tfb_clean(END_DATE, y_sell, conv) - tfb_clean(VAL_DATE, y_buy, conv)) * SCALE
-    flows = [(VAL_DATE, -pb * SCALE)]
-    flows += [(d, c * SCALE) for d, c in tfb_flows(VAL_DATE, conv) if d <= END_DATE]
+    units = math.floor(INVEST / pb)                     # whole bonds bought with Rs 10 lakh
+    cash = INVEST - units * pb                          # residual cash, held uninvested
+    gain = (tfb_clean(END_DATE, y_sell, conv) - tfb_clean(VAL_DATE, y_buy, conv)) * units
+    flows = [(VAL_DATE, -INVEST)]
+    flows += [(d, c * units) for d, c in tfb_flows(VAL_DATE, conv) if d <= END_DATE]
     if gain >= 0:
         tax = incremental_tax(base, add_special=gain, special_rate=LTCG_RATE)
     else:
         tax = -(-gain) * marginal_rates(base)[1] if offset else 0.0
-    flows.append((END_DATE, ps * SCALE - tax))
+    flows.append((END_DATE, ps * units + cash - tax))
     return xirr(flows), pb, ps, gain
 
 
@@ -183,10 +185,13 @@ def mld_tax(gain, base, regime):
     return incremental_tax(base, add_special=gain, special_rate=REG_RATE[regime])
 
 
+YRS = (END_DATE - VAL_DATE).days / 365.0
+
+
 def mld_irr(R_avg, part, base, regime):
     v = mld_value(R_avg, part)
     net = v - mld_tax(v - INVEST, base, regime)
-    return (net / INVEST) ** (1 / 3.0) - 1
+    return (net / INVEST) ** (1 / YRS) - 1
 
 
 def irr_events(events, base, timing="paid"):
@@ -257,7 +262,7 @@ for base, lab in zip(INVESTORS, INVESTOR_LABELS):
         for g in REGIMES:
             row[f"D_{g}_{R:+.0%}"] = mld_irr(R, PART, base, g)
     grid.append(row)
-pretax = {"A": irr_events(ncd_annual_events(), 0), "B": (NCD_CUM_MATURITY / FV) ** (1 / 3) - 1,
+pretax = {"A": irr_events(ncd_annual_events(), 0), "B": (NCD_CUM_MATURITY / FV) ** (1 / YRS) - 1,
           "C": tfb_after_tax(0, offset=False)[0],
           "D": {f"{R:+.0%}": mld_irr(R, PART, 0, "s76") for R in SCEN}}
 # for a zero-tax reference use an investor with no other income
@@ -278,6 +283,50 @@ for base, lab in zip(INVESTORS, INVESTOR_LABELS):
 
 wedge = [{"investor": lab, **{g: (mld_irr(0.25, PART, b, g) - irr_events(ncd_annual_events(), b)) * 1e4
                               for g in REGIMES}} for b, lab in zip(INVESTORS, INVESTOR_LABELS)]
+
+# ---- break-even against the cumulative NCD (same payment date as the MLD)
+for base, b in zip(INVESTORS, be):
+    tB = irr_events(ncd_cum_events(), base)
+    b["ncd_cum_at"] = tB
+    for g in REGIMES:
+        b["vsB_" + g] = brentq(lambda R: mld_irr(R, PART, base, g) - tB, 0.0, 5.0)
+
+# ---- NHAI: after-tax IRR under yield scenarios, and the yield at which C matches A and B
+tfb_scen = []
+for y in TFB_YTM_SCEN:
+    tfb_scen.append({"ytm": y, **{lab: tfb_after_tax(b, y_buy=y, y_sell=y)[0] for b, lab in zip(INVESTORS, INVESTOR_LABELS)}})
+tfb_thr = []
+for base, lab in zip(INVESTORS, INVESTOR_LABELS):
+    tA, tB = irr_events(ncd_annual_events(), base), irr_events(ncd_cum_events(), base)
+    f = lambda y, t: tfb_after_tax(base, y_buy=y, y_sell=y)[0] - t
+    tfb_thr.append({"investor": lab, "A": tA, "B": tB,
+                    "y_vs_A": brentq(lambda y: f(y, tA), 0.02, 0.15),
+                    "y_vs_B": brentq(lambda y: f(y, tB), 0.02, 0.15)})
+
+# ---- terminal wealth on 1 Dec 2029: interim cash reinvested at the 3-year G-sec yield, taxed at the slab rate
+def terminal(flows, base):
+    r = GSEC3 * (1 - marginal_rates(base)[0])
+    return sum(c * (1 + r) ** ((END_DATE - d).days / 365.0) for d, c in flows if d > VAL_DATE)
+
+
+def tfb_flows_after_tax(base, y=TFB_YTM):
+    pb, ps = tfb_dirty(VAL_DATE, y), tfb_dirty(END_DATE, y)
+    units = math.floor(INVEST / pb); cash = INVEST - units * pb
+    gain = (tfb_clean(END_DATE, y) - tfb_clean(VAL_DATE, y)) * units
+    tax = incremental_tax(base, add_special=gain, special_rate=LTCG_RATE) if gain > 0 else 0.0
+    fl = [(d, c * units) for d, c in tfb_flows(VAL_DATE) if d <= END_DATE]
+    fl.append((END_DATE, ps * units + cash - tax))
+    return fl
+
+
+wealth = []
+for base, lab in zip(INVESTORS, INVESTOR_LABELS):
+    v = mld_value(0.25, PART)
+    wealth.append({"investor": lab, "reinvest_rate": GSEC3 * (1 - marginal_rates(base)[0]),
+                   "A": terminal(after_tax(ncd_annual_events(), base), base),
+                   "B": terminal(after_tax(ncd_cum_events(), base), base),
+                   "C": terminal(tfb_flows_after_tax(base), base),
+                   "D25": v - mld_tax(v - INVEST, base, "s76")})
 
 # ============================================================== 3. Monte Carlo (real-world)
 N = N_SIM
@@ -308,7 +357,7 @@ def mc_stats(R, base, regime):
     tax_tab = np.array([mld_tax(gv, base, regime) for gv in GAIN_GRID])
     v = INVEST * (1 + PART * np.maximum(R, 0))
     net = v - np.interp(v - INVEST, GAIN_GRID, tax_tab)
-    at = (net / INVEST) ** (1 / 3) - 1
+    at = (net / INVEST) ** (1 / YRS) - 1
     at_d = np.where(default_flag, RECOVERY ** (1 / default_t) - 1, at)      # issuer default
     return at, at_d
 
@@ -387,29 +436,48 @@ bt1["min_coupon_xirr"] = xirr([(b1["allot"], -INVEST), (b1["maturity"], INVEST *
 
 # ============================================================== 5. back-test 2: InCred 1.5x Accelerator 2024-26
 b2 = I.BT2
-i2 = [close_on(d) for d in b2["initial_dates"]]
-f2 = [close_on(d) for d in b2["final_dates"]]
-ini2, fin2 = np.mean([c for c, _ in i2]), np.mean([c for c, _ in f2])
-perf2 = fin2 / ini2 - 1
-pay2 = min(b2["cap"], b2["part"] * max(0.0, perf2))
-gain2 = pay2 * INVEST
+
+
+def accel(initial_dates, final_dates):
+    i_ = [close_on(d) for d in initial_dates]
+    f_ = [close_on(d) for d in final_dates]
+    ini_, fin_ = float(np.mean([c for c, _ in i_])), float(np.mean([c for c, _ in f_]))
+    perf_ = fin_ / ini_ - 1
+    return i_, f_, ini_, fin_, perf_, min(b2["cap"], b2["part"] * max(0.0, perf_))
+
+
+i2, f2, ini2, fin2, perf2, pay2 = accel(b2["initial_dates"], b2["final_dates"])           # KID: single dates
+_, _, ini2b, fin2b, perf2b, pay2b = accel(b2["brochure_initial"], b2["brochure_final"])  # brochure: averages
+nc = I.BT2_NCD
 bt2 = {"initial_levels": [(str(d), c) for c, d in i2], "final_levels": [(str(d), c) for c, d in f2],
        "initial": ini2, "final": fin2, "nifty_perf": perf2, "payoff": pay2,
-       "years": (b2["maturity"] - b2["allot"]).days / 365.0, "rows": []}
+       "brochure": {"initial": ini2b, "final": fin2b, "nifty_perf": perf2b, "payoff": pay2b},
+       "ncd": nc, "years": (b2["maturity"] - b2["allot"]).days / 365.0, "rows": []}
 for base, lab in zip(INVESTORS, INVESTOR_LABELS):
-    t_act = incremental_tax(base, add_normal=gain2)
-    t_125 = incremental_tax(base, add_special=gain2, special_rate=LTCG_RATE)
-    t_10 = incremental_tax(base, add_special=gain2, special_rate=LTCG_RATE_OLD)
-    x = lambda tax: xirr([(b2["allot"], -INVEST), (b2["maturity"], INVEST + gain2 - tax)])
-    bt2["rows"].append({"investor": lab, "tax_s76": t_act, "tax_ltcg125": t_125, "tax_ltcg10": t_10,
-                        "xirr_pretax": x(0), "xirr_s76": x(t_act), "xirr_ltcg125": x(t_125), "xirr_ltcg10": x(t_10)})
-bt2["nifty_ptp_xirr"] = (NIFTY_ON.get(b2["final_dates"][-1], fin2) / i2[0][0]) ** (1 / bt2["years"]) - 1
+    row = {"investor": lab}
+    for key, pay in (("", pay2), ("_brochure", pay2b)):
+        gain = pay * INVEST
+        t_act = incremental_tax(base, add_normal=gain)
+        t_10 = incremental_tax(base, add_special=gain, special_rate=LTCG_RATE_OLD)
+        t_125 = incremental_tax(base, add_special=gain, special_rate=LTCG_RATE)
+        x = lambda tax: xirr([(b2["allot"], -INVEST), (b2["maturity"], INVEST + gain - tax)])
+        row.update({"xirr_pretax" + key: x(0), "xirr_s76" + key: x(t_act), "xirr_ltcg10" + key: x(t_10),
+                    "xirr_ltcg125" + key: x(t_125), "tax_s76" + key: t_act})
+    # Muthoot Series VII: cumulative, taxed in FY 2025-26; proceeds reinvested to the MLD's payment date
+    m = nc["maturity_amount"] * SCALE
+    t_n = incremental_tax(base, add_normal=m - INVEST)
+    r_after = nc["reinvest"] * (1 - marginal_rates(base)[0])
+    final = (m - t_n) * (1 + r_after) ** ((b2["maturity"] - nc["maturity"]).days / 365.0)
+    row["ncd_pretax"] = xirr([(nc["allot"], -INVEST), (nc["maturity"], m)])
+    row["ncd_at"] = xirr([(nc["allot"], -INVEST), (b2["maturity"], final)])
+    row["ncd_at_own_dates"] = xirr([(nc["allot"], -INVEST), (nc["maturity"], m - t_n)])
+    bt2["rows"].append(row)
 
 # ============================================================== 6. sensitivities
 sens = {}
 mid = INVESTORS[2]                                                 # Rs 30 L investor (30% slab)
 sens["tfb_exit_yield"] = [{"exit_ytm": y, "irr_30L": tfb_after_tax(mid, y_sell=y)[0],
-                           "irr_30L_no_offset": tfb_after_tax(mid, y_sell=y, offset=False)[0]}
+                           "irr_30L_offset": tfb_after_tax(mid, y_sell=y, offset=True)[0]}
                           for y in (TFB_YTM - 0.01, TFB_YTM, TFB_YTM + 0.01)]
 sens["tfb_buy_yield"] = [{"ytm": y, **{lab: tfb_after_tax(b, y_buy=y, y_sell=y)[0]
                                        for b, lab in zip(INVESTORS, INVESTOR_LABELS)}}
@@ -441,13 +509,14 @@ def worked_example(base=INVESTORS[2], R=0.25):
     d, cash, n, s, _ = ncd_cum_events()[0]
     t = incremental_tax(base, add_normal=n)
     ex["B"] = {"rows": [[str(d), cash, n, t, cash - t]], "irr": irr_events(ncd_cum_events(), base)}
-    irr_c, pb, ps, gain = tfb_after_tax(base)
-    saving = -gain * marginal_rates(base)[1]
-    rows = [[str(VAL_DATE), -pb * SCALE, 0.0, 0.0, -pb * SCALE]]
-    rows += [[str(dd), c * SCALE, 0.0, 0.0, c * SCALE] for dd, c in tfb_flows(VAL_DATE) if dd <= END_DATE]
-    rows.append([str(END_DATE), ps * SCALE, gain, -saving, ps * SCALE + saving])
+    irr_c, pb, ps, gain = tfb_after_tax(base)          # all-slab investor: loss not set off immediately
+    units = math.floor(INVEST / pb); cash = INVEST - units * pb
+    rows = [[str(VAL_DATE), -INVEST, 0.0, 0.0, -INVEST]]
+    rows += [[str(dd), c * units, 0.0, 0.0, c * units] for dd, c in tfb_flows(VAL_DATE) if dd <= END_DATE]
+    rows.append([str(END_DATE), ps * units + cash, gain, 0.0, ps * units + cash])
     ex["C"] = {"rows": rows, "irr": irr_c, "clean_buy": tfb_clean(VAL_DATE, TFB_YTM), "clean_sell": tfb_clean(END_DATE, TFB_YTM),
-               "accrued_buy": tfb_accrued(VAL_DATE), "accrued_sell": tfb_accrued(END_DATE)}
+               "accrued_buy": tfb_accrued(VAL_DATE), "accrued_sell": tfb_accrued(END_DATE), "units": units, "cash": cash,
+               "dirty_buy": pb, "irr_offset": tfb_after_tax(base, offset=True)[0]}
     v = mld_value(R, PART)
     t = mld_tax(v - INVEST, base, "s76")
     ex["D"] = {"R": R, "rows": [[str(END_DATE), v, v - INVEST, t, v - t]], "irr": mld_irr(R, PART, base, "s76"),
@@ -467,7 +536,8 @@ out = {"inputs": {k: (str(v["value"]) if isinstance(v["value"], (date, dict, tup
                "clean_buy": tfb_clean(VAL_DATE, TFB_YTM), "clean_sell": tfb_clean(END_DATE, TFB_YTM),
                "cap_gain_per_10L": TFB_GAIN},
        "breakeven": be, "wedge_bp_at_plus25": wedge, "monte_carlo": mc, "mc_summary": mc_summary,
-       "credit": credit, "backtest1": bt1, "backtest2": bt2, "sensitivity": sens, "worked": worked}
+       "credit": credit, "backtest1": bt1, "backtest2": bt2, "sensitivity": sens, "worked": worked,
+       "tfb_scen": tfb_scen, "tfb_thr": tfb_thr, "wealth": wealth, "yrs": YRS}
 with open(os.path.join(HERE, "results.json"), "w") as f:
     json.dump(out, f, indent=1, default=str)
 with open(os.path.join(ROOT, "data", "parameters.csv"), "w", newline="", encoding="utf-8") as f:
@@ -524,7 +594,7 @@ ax.hist(R_hist_avg * 100, bins=70, color=C[2], edgecolor="white", linewidth=0.3,
         label=f"Historical 3-yr Nifty returns ({len(R_hist_avg):,} overlapping windows, {ND[0].year}-{ND[-1].year})")
 s76_be = np.mean([r["s76"] for r in be]) * 100
 ax.axvline(s76_be, color=C[0], lw=2, label=f"Break-even, current law (~{s76_be:.0f}%)")
-ax.axvline(be[-1]["ltcg10"] * 100, color=C[3], lw=2, ls="--", label=f"Break-even, pre-2023 law, ₹3 Cr investor ({be[-1]['ltcg10']*100:.0f}%)")
+ax.axvline(be[-1]["ltcg10"] * 100, color=C[3], lw=2, ls="--", label=f"Break-even, counterfactual 10%, ₹3 Cr investor ({be[-1]['ltcg10']*100:.0f}%)")
 ax.axvline(0, color="#555", lw=1, ls=":")
 ax.set_xlabel("3-year Nifty 50 price return, averaged final fixing (%)"); ax.set_ylabel("Number of windows")
 ax.set_ylim(0, ax.get_ylim()[1] * 1.55)
@@ -533,7 +603,7 @@ fig.tight_layout(); fig.savefig(os.path.join(FIG, "fig4_hist_returns.png"), dpi=
 
 fig, ax = plt.subplots(figsize=(7.2, 3.2))
 rows100 = [r for r in bt1["rows"] if r["pr"] == 1.0]
-ax.bar(x - 0.2, [r["xirr_expected"] * 100 for r in rows100], 0.38, color=C[3], label="Tax expected at purchase (LTCG 10%)", zorder=3)
+ax.bar(x - 0.2, [r["xirr_expected"] * 100 for r in rows100], 0.38, color=C[3], label="Tax expected at purchase (10%)", zorder=3)
 ax.bar(x + 0.2, [r["xirr_actual"] * 100 for r in rows100], 0.38, color=C[0], label="Tax actually due (s.50AA, slab)", zorder=3)
 ax.axhline(rows100[0]["xirr_pretax"] * 100, color="#555", lw=1, ls=":", label="Pre-tax XIRR")
 ax.set_xticks(x, labs); ax.set_ylabel("After-tax XIRR (% p.a.)"); ax.set_xlabel("Investor's other taxable income (per year)")

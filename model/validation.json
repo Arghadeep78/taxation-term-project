@@ -1,6 +1,6 @@
 {
- "passed": 34,
- "total": 34,
+ "passed": 35,
+ "total": 35,
  "checks": [
   {
    "id": "V1a",
@@ -111,11 +111,23 @@
    "note": ""
   },
   {
+   "id": "V2d",
+   "check": "NHAI 7.39% 2031: model clean price at the 20 Nov 2026 trade yield (4.78%) vs traded price \u20b91,099.50",
+   "model": 109.93079899218617,
+   "reference": 109.95,
+   "abs_error": 0.019201007813833826,
+   "tolerance": 0.05,
+   "unit": "% of face",
+   "passed": true,
+   "source": "S27",
+   "note": ""
+  },
+  {
    "id": "V2c",
    "check": "Coupon date (1 Oct vs 9 Mar) changes the after-tax IRR of C by less than 1 bp",
-   "model": 0.06089368119491366,
-   "reference": 0.0608905336908143,
-   "abs_error": 3.147504099361431e-06,
+   "model": 0.04774886360478856,
+   "reference": 0.047794788262126214,
+   "abs_error": 4.592465733765233e-05,
    "tolerance": 0.0001,
    "unit": "IRR",
    "passed": true,
@@ -365,9 +377,9 @@
   {
    "id": "V6a",
    "check": "Bootstrap P(MLD beats NCD), Rs 30 L investor: standard error at most 0.5 pp (limit)",
-   "model": 0.001117731764277548,
+   "model": 0.0011177456418501482,
    "reference": 0.005,
-   "abs_error": 0.0038822682357224523,
+   "abs_error": 0.0038822543581498517,
    "tolerance": 0.0,
    "unit": "probability",
    "passed": true,
@@ -377,9 +389,9 @@
   {
    "id": "V6b",
    "check": "Bootstrap and calibrated-GBM models agree on P(MLD beats NCD) within 5 pp",
-   "model": 0.511625,
-   "reference": 0.54485,
-   "abs_error": 0.03322499999999995,
+   "model": 0.511355,
+   "reference": 0.54464,
+   "abs_error": 0.03328500000000001,
    "tolerance": 0.05,
    "unit": "probability",
    "passed": true,
@@ -401,9 +413,9 @@
   {
    "id": "V6d",
    "check": "Break-even range across taxed investors under s.76 is at most 1.5 pp (limit)",
-   "model": 0.009583498871537838,
+   "model": 0.009610905254014201,
    "reference": 0.015,
-   "abs_error": 0.005416501128462162,
+   "abs_error": 0.005389094745985798,
    "tolerance": 0.0,
    "unit": "return",
    "passed": true,

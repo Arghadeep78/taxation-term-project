@@ -38,8 +38,9 @@ TFB_LAST_TRADE = p("tfb_last_trade", (date(2026, 2, 16), 109.2402, 0.0525), "(da
 GSEC5_FEB26 = p("gsec5_feb26", 0.0654, "p.a. annualised", "S13", "5-year G-sec, 13 Feb 2026")
 GSEC5_NOV26 = p("gsec5_nov26", 0.0724, "p.a. annualised", "S12", "5-year G-sec, 26 Nov 2026")
 # Estimated current YTM: last traded YTM + change in the 5-year G-sec since that trade
-TFB_YTM = p("tfb_ytm", round(0.0525 + (0.0724 - 0.0654), 4), "p.a.", "S04,S12,S13",
-            "ESTIMATE: 5.25% + 70 bp G-sec move = 5.95%; range 5.25-6.65% in sensitivity")
+TFB_LAST_TRADE_NOV = p("tfb_last_trade_nov", (date(2026, 11, 20), 109.950, 0.0478), "(date, clean price %, YTM)", "S27",
+                       "Last BSE trade before the valuation date (RetailBonds trade record)")
+TFB_YTM = p("tfb_ytm", 0.0478, "p.a.", "S27", "Observed YTM of the 20 Nov 2026 trade; 5.95% (Feb trade + G-sec move) tested as sensitivity")
 
 # ------------------------------------------------------------------ market inputs (26 Nov 2026)
 GSEC3 = p("gsec3", 0.0709, "p.a. annualised", "S12", "3-year G-sec yield")
@@ -76,7 +77,17 @@ BT1 = p("bt1", dict(isin="INE945W07282", allot=date(2021, 6, 1), maturity=date(2
                    "levels rounded up to next hundred; PR 95-100% fixed at allotment (not published)")
 
 # ------------------------------------------------------------------ back-test 2: InCred 1.5x Nifty Accelerator MLD Apr'26
-BT2 = p("bt2", dict(allot=date(2024, 2, 29), maturity=date(2026, 4, 29), face=100_000, part=1.5, cap=0.33,
-                    initial_dates=[date(2024, 2, 29), date(2024, 3, 28)],
-                    final_dates=[date(2026, 1, 29), date(2026, 2, 26)]),
-        "", "S06", "26 months; allotment and maturity dates approximate (deck: 'Maturity Apr'26')")
+BT2 = p("bt2", dict(isin="INE321N07384", allot=date(2024, 2, 1), maturity=date(2026, 4, 2), face=100_000, part=1.5, cap=0.33,
+                    initial_dates=[date(2024, 2, 29)], final_dates=[date(2026, 2, 26)],          # KID: single fixing dates
+                    brochure_initial=[date(2024, 2, 29), date(2024, 3, 28)],
+                    brochure_final=[date(2026, 1, 29), date(2026, 2, 26)]),
+        "", "S06,S21,S22", "Allotment 1 Feb 2024 (IndiaBonds); due 3 Apr 2026, paid 2 Apr 2026 (Catalyst Trusteeship); "
+                           "payoff and averaged fixings from the issuer brochure (estimate)")
+# Same-period NCD benchmark: Muthoot Fincorp public NCD, Tranche III (12-25 Jan 2024), CRISIL AA-/Stable;
+# effective yields 9.26%-9.75% across options; the low end is used for the shortest (24-month) tenor.
+BT2_NCD = p("bt2_ncd", dict(series="VII", allot=date(2024, 2, 1), maturity=date(2026, 2, 1), eff_yield=0.0925,
+                              maturity_amount=round(1000 * 1.0925 ** 2, 2), reinvest=0.0573),
+              "", "S23,S28,S13", "Muthoot Fincorp Jan 2024 Series VII: 24-month cumulative, effective yield 9.25%; allotment assumed "
+                                 "1 Feb 2024 (issue closed 25 Jan 2024); proceeds reinvested to 2 Apr 2026 at the 1-yr G-sec (5.73%)")
+TFB_YTM_SCEN = p("tfb_ytm_scen", [0.0478, 0.0525, 0.0595, 0.0665], "p.a.", "S04,S27,ASSUMPTION",
+                 "4.78% = 20 Nov 2026 trade (base); 5.25% = 16 Feb 2026 trade; 5.95% = Feb trade + G-sec move")

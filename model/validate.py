@@ -13,7 +13,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 with contextlib.redirect_stdout(io.StringIO()):          # model.py prints a long summary
     import model as M
-from inputs import BT1, BT2, NCD_CUM_MATURITY, NCD_CUM_EFF_YIELD, NCD_COUPON, NCD_EFF_YIELD_VI, TFB_LAST_TRADE
+from inputs import BT1, BT2, NCD_CUM_MATURITY, NCD_CUM_EFF_YIELD, NCD_COUPON, NCD_EFF_YIELD_VI, TFB_LAST_TRADE, TFB_LAST_TRADE_NOV
 from tax import total_tax, incremental_tax, RULES
 
 checks = []
@@ -47,6 +47,9 @@ check("V2a", "NHAI 7.39% 2031: model clean price at the reported YTM (5.25%) vs 
 from scipy.optimize import brentq
 y_impl = brentq(lambda y: M.tfb_clean(dt, y) - px * 10, 0.0, 0.2)
 check("V2b", "NHAI 7.39% 2031: yield implied by the reported price vs reported YTM", y_impl, ytm, 0.0002, "yield", "S04")
+dn, pxn, yn = TFB_LAST_TRADE_NOV
+check("V2d", "NHAI 7.39% 2031: model clean price at the 20 Nov 2026 trade yield (4.78%) vs traded price ₹1,099.50",
+      M.tfb_clean(dn, yn) / 10, pxn, 0.05, "% of face", "S27")
 check("V2c", "Coupon date (1 Oct vs 9 Mar) changes the after-tax IRR of C by less than 1 bp",
       M.sens["tfb_march_convention"]["Rs 30 L"], M.grid[2]["C"], 0.0001, "IRR", "S03")
 

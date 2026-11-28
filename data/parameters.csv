@@ -14,7 +14,8 @@ tfb_coupon_date,"(10, 1)","(month, day)",S03,Interest on 1 October each year (FY
 tfb_last_trade,"(datetime.date(2026, 2, 16), 109.2402, 0.0525)","(date, price %, YTM)",S04,Last reported exchange trade
 gsec5_feb26,0.0654,p.a. annualised,S13,"5-year G-sec, 13 Feb 2026"
 gsec5_nov26,0.0724,p.a. annualised,S12,"5-year G-sec, 26 Nov 2026"
-tfb_ytm,0.0595,p.a.,"S04,S12,S13",ESTIMATE: 5.25% + 70 bp G-sec move = 5.95%; range 5.25-6.65% in sensitivity
+tfb_last_trade_nov,"(datetime.date(2026, 11, 20), 109.95, 0.0478)","(date, clean price %, YTM)",S27,Last BSE trade before the valuation date (RetailBonds trade record)
+tfb_ytm,0.0478,p.a.,S27,Observed YTM of the 20 Nov 2026 trade; 5.95% (Feb trade + G-sec move) tested as sensitivity
 gsec3,0.0709,p.a. annualised,S12,3-year G-sec yield
 aaa3,0.0799,p.a.,S12,3-year AAA corporate bond yield
 aa3,0.0874,p.a.,S12,3-year AA corporate bond yield (MLD issuer funding cost)
@@ -29,4 +30,6 @@ seed,2026,,ASSUMPTION,
 block_days,63,trading days,ASSUMPTION,Block length for the block bootstrap (~1 quarter)
 vol_window,10,years,ASSUMPTION,Window for realised Nifty volatility
 bt1,"{'isin': 'INE945W07282', 'allot': datetime.date(2021, 6, 1), 'maturity': datetime.date(2024, 10, 4), 'face': 1000000, 'min_coupon': 0.1585, 'pr': (0.95, 1.0), 'initial_dates': [datetime.date(2021, 6, 1), datetime.date(2021, 6, 24), datetime.date(2021, 7, 29)], 'final_dates': [datetime.date(2023, 12, 28), datetime.date(2024, 6, 27)], 'round_up': 100}",,S05,"Coupon = PR x (Final/Initial - 1) if Final > 115.85% x Initial, else 15.85%; levels rounded up to next hundred; PR 95-100% fixed at allotment (not published)"
-bt2,"{'allot': datetime.date(2024, 2, 29), 'maturity': datetime.date(2026, 4, 29), 'face': 100000, 'part': 1.5, 'cap': 0.33, 'initial_dates': [datetime.date(2024, 2, 29), datetime.date(2024, 3, 28)], 'final_dates': [datetime.date(2026, 1, 29), datetime.date(2026, 2, 26)]}",,S06,26 months; allotment and maturity dates approximate (deck: 'Maturity Apr'26')
+bt2,"{'isin': 'INE321N07384', 'allot': datetime.date(2024, 2, 1), 'maturity': datetime.date(2026, 4, 2), 'face': 100000, 'part': 1.5, 'cap': 0.33, 'initial_dates': [datetime.date(2024, 2, 29)], 'final_dates': [datetime.date(2026, 2, 26)], 'brochure_initial': [datetime.date(2024, 2, 29), datetime.date(2024, 3, 28)], 'brochure_final': [datetime.date(2026, 1, 29), datetime.date(2026, 2, 26)]}",,"S06,S21,S22","Allotment 1 Feb 2024 (IndiaBonds); due 3 Apr 2026, paid 2 Apr 2026 (Catalyst Trusteeship); payoff and averaged fixings from the issuer brochure (estimate)"
+bt2_ncd,"{'series': 'VII', 'allot': datetime.date(2024, 2, 1), 'maturity': datetime.date(2026, 2, 1), 'eff_yield': 0.0925, 'maturity_amount': 1193.56, 'reinvest': 0.0573}",,"S23,S28,S13","Muthoot Fincorp Jan 2024 Series VII: 24-month cumulative, effective yield 9.25%; allotment assumed 1 Feb 2024 (issue closed 25 Jan 2024); proceeds reinvested to 2 Apr 2026 at the 1-yr G-sec (5.73%)"
+tfb_ytm_scen,"[0.0478, 0.0525, 0.0595, 0.0665]",p.a.,"S04,S27,ASSUMPTION",4.78% = 20 Nov 2026 trade (base); 5.25% = 16 Feb 2026 trade; 5.95% = Feb trade + G-sec move
