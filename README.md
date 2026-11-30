@@ -10,7 +10,7 @@ Group: Debanshu Ghosh (23CH3FP56), Arghadeep Ghosh (23CH3FP53), Jatin Sharma (23
 | `model/inputs.py` | Every input with its source id. |
 | `model/tax.py` | New-regime tax engine (slabs, s.156 rebate, surcharge, marginal relief, cess; 2026-27 and FY 2024-25 rules). |
 | `model/model.py` | After-tax IRR grid, break-evens, Monte Carlo (block bootstrap + GBM), issuer pricing, credit adjustment, two MLD back-tests, sensitivities, figures, Excel. |
-| `model/validate.py` | 34 checks against issuer documents, exchange data, closed forms and hand calculations. |
+| `model/validate.py` | 35 checks against issuer documents, exchange data, closed forms and hand calculations. |
 | `model/fetch_data.py` | Downloads and caches Nifty 50 and India VIX data. |
 | `data/sources.csv` | Source register (URL, publisher, access date, type). `data/raw/docs/` holds copies of the documents. |
 | `build_paper.js`, `export_pdf.ps1` | Build the .docx from the results and export the PDF through Word. |

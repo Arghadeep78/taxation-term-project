@@ -15,13 +15,20 @@ const V = JSON.parse(fs.readFileSync(path.join(__dirname, "model/validation.json
 const pct = (v, d = 2) => (v * 100).toFixed(d) + "%";
 const num = (v, d = 1) => (v * 100).toFixed(d);
 const inr = (v) => "₹" + Math.round(v).toLocaleString("en-IN");
+const bps = (v) => { const r = Math.round(v); return (r < 0 ? "−" : "") + Math.abs(r) + " bp"; };
+const idx = (v) => v.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+// Word puts no space after a table, so the next paragraph sits on its bottom border; add a small gap.
+const spaceTables = (xs) => xs.flatMap((x, i) => x instanceof Table && !(xs[i + 1] instanceof Table) ? [x, new Paragraph({ spacing: { before: 0, after: 120, line: 240 }, children: [new TextRun({ text: "", size: 8 })] })] : [x]);
 const rs = (s) => s.replace(/^Rs /, "₹");
 const FONT = "Times New Roman";
 const ACCENT = "000000";
 const HEAD_FILL = "2B5748";   // table header fill used in the BTP report
 
+// Sources in data/sources.csv that the paper no longer cites; they are left out of the reference list and the rest renumbered.
+const DROPPED_REFS = [13];
+const refNo = (n) => { if (DROPPED_REFS.includes(n)) throw new Error("cites dropped source S" + n); return n - DROPPED_REFS.filter((d) => d < n).length; };
 function runs(text, base = {}) {
-  text = text.replace(/\[(S\d{2}(?:,\s*S\d{2})*)\]/g, (m, g) => "[" + g.split(/,\s*/).map((x) => parseInt(x.slice(1), 10)).join(", ") + "]");
+  text = text.replace(/\[(S\d{2}(?:,\s*S\d{2})*)\]/g, (m, g) => "[" + g.split(/,\s*/).map((x) => refNo(parseInt(x.slice(1), 10))).join(", ") + "]");
   const out = [];
   const re = /(\*\*[^*]+\*\*|\*[^*]+\*)/g;
   let last = 0, m;
@@ -152,13 +159,13 @@ const tGrid = table(["Investor's other income", "Marginal slab rate", "A: NCD an
   [16, 12, 12, 12, 12, 12, 12, 12]);
 
 const tBE = table(["Investor's other income", "R* vs A: counterfactual 10%", "R* vs A: counterfactual 12.5%", "R* vs A: s.76 (current)", "R* vs B: s.76 (current)", "Edge vs A at +25%: 10%", "Edge vs A at +25%: s.76"],
-  BE.map((b, i) => [L[i], pct(b.ltcg10, 1), pct(b.ltcg125, 1), pct(b.s76, 1), pct(b.vsB_s76, 1), W[i].ltcg10.toFixed(0) + " bp", W[i].s76.toFixed(0) + " bp"]),
+  BE.map((b, i) => [L[i], pct(b.ltcg10, 1), pct(b.ltcg125, 1), pct(b.s76, 1), pct(b.vsB_s76, 1), bps(W[i].ltcg10), bps(W[i].s76)]),
   [18, 14, 14, 13, 13, 14, 14]);
 
 const tMC = table(["Investor's other income", "NCD after tax", "MLD median, s.76", "P(MLD > NCD), s.76", "MLD median, pre-2023", "P(MLD > NCD), pre-2023", "P(MLD > NCD), s.76, GBM"],
   G.map((g, i) => { const s = mcB(g.investor, "s76"), o = mcB(g.investor, "ltcg10"), gb = mcB(g.investor, "s76", "gbm");
     return [L[i], pct(s.ncd_at), pct(s.median), pct(s.prob_beats_ncd, 1), pct(o.median), pct(o.prob_beats_ncd, 1), pct(gb.prob_beats_ncd, 1)]; }),
-  [18, 12, 14, 14, 14, 14, 14]);
+  [18, 12, 14, 14, 14, 14, 14], { keep: true });
 
 const tIss = table(["Volatility σ", "Funding: AAA (7.99%)", "Funding: AA (8.74%)", "Funding: A (10.05%)"],
   I.grid.map((g) => [pct(g.sigma, 1) + (Math.abs(g.sigma - I.sigma) < 1e-9 ? " (base)" : ""), pct(g.AAA, 0), pct(g.AA, 0), pct(g.A, 0)]),
@@ -246,8 +253,7 @@ const titlePage = [
   centre("How Does Taxation Change Investor Returns?", { size: 36, bold: true }, { after: 900, line: 360 }),
   centre("Term paper by", { italics: true, size: 24 }, { after: 240 }),
   memTable,
-  centre("Submitted: 30 November 2026", { size: 24 }, { before: 900, after: 120 }),
-  centre("Tax law as applicable for tax year 2026-27 under the Income-tax Act, 2025 (as amended by the Finance Act, 2026)", { italics: true, size: 20 }),
+  centre("Tax law as applicable for tax year 2026-27 under the Income-tax Act, 2025 (as amended by the Finance Act, 2026)", { italics: true, size: 20 }, { before: 900 }),
   new Paragraph({ children: [new PageBreak()] }),
 ];
 const tocPage = [
@@ -308,7 +314,7 @@ const body = [
   P("Consider a resident individual with ₹10 lakh to place for about three years in listed debt. Three families of instruments are realistically available."),
   B("**Plain listed bonds and NCDs.** Public issues by NBFCs and PSUs pay a fixed coupon, either annually or on maturity (\"cumulative\"), and are listed on BSE or NSE."),
   B("**Listed tax-free PSU bonds.** These were last issued in 2015–16 but still trade in the secondary market. Their interest is exempt from tax."),
-  B("**Principal-protected market-linked debentures (PP-MLDs).** Debentures whose redemption amount depends on an index, usually the Nifty 50. The principal is repaid at maturity, subject to the issuer's credit, and the investor receives a multiple (the *participation rate*) of the index gain."),
+  B("**Principal-protected market-linked debentures (PP-MLDs).** Debentures whose redemption amount depends on an index, usually the Nifty 50 [S17]. The principal is repaid at maturity, subject to the issuer's credit, and the investor receives a multiple (the *participation rate*) of the index gain."),
   P("Before tax the three differ in risk and payoff shape. Until 2023 they also differed in how the return was characterised: as **interest**, taxed at slab rates every year; as an **exempt** receipt; or as a **capital gain**, taxed at a concessional rate on exit. For a wealthy investor this characterisation was often worth more than any difference in pre-tax yield, and MLDs were sold mainly to high-net-worth investors on the strength of it [S18]."),
   P("The decision we study is therefore: **given an investor's income and market view, which instrument gives the higher after-tax return over the same horizon, and how much of the answer comes from tax rather than from the economics of the instrument?** We also ask what an issuer gives the investor for the structure. Sections 1 to 6 answer the five questions of the brief in turn."),
 
@@ -321,7 +327,7 @@ const body = [
   H2("2.2 Why section 76 matters"),
   P("Before 2023 a listed MLD held for more than 12 months produced a long-term capital gain taxed at 10%, while the issuer deducted the redemption premium as a financing cost, converting ordinary income into a capital gain. Section 76 removes this in two ways. It overrides the holding-period definition (s.2(101)) with a non-obstante clause, so the 12-month test never applies. And the condition \"acquired on or after 1 April 2023\" attaches only to specified mutual funds, not to MLDs, so **MLDs bought in 2020–22 and redeemed later were taxed at slab rates**, contrary to what their buyers expected [S09]. Section 5.2 measures this on a real note."),
   H2("2.3 How the tax is computed"),
-  P("We do not use flat marginal rates. For each tax year the investor's total tax is computed with and without the instrument's income, and the difference is charged to the instrument: tax = T(Y + x) − T(Y), where Y is the investor's other income and x the instrument's taxable income in that year. The rules in Table 2 are applied in full, including both marginal reliefs. The six representative investors have other income of ₹10 lakh to ₹3 crore, all taxed at slab rates, which gives marginal slab rates (with surcharge and cess) of 0%, 20.8%, 31.2%, 34.3%, 35.9% and 39.0%. The highest of these is the new-regime maximum; under the old regime the top rate before 2023 was 42.74%."),
+  P("We do not use flat marginal rates. For each tax year the investor's total tax is computed with and without the instrument's income, and the difference is charged to the instrument: tax = T(Y + x) − T(Y), where Y is the investor's other income and x the instrument's taxable income in that year. The rules in Table 2 [S07, S08] are applied in full, including both marginal reliefs. The six representative investors have other income of ₹10 lakh to ₹3 crore, all taxed at slab rates, which gives marginal slab rates (with surcharge and cess) of 0%, 20.8%, 31.2%, 34.3%, 35.9% and 39.0%. The highest of these is the new-regime maximum; under the old regime the top rate before 2023 was 42.74%."),
   TCap("Table 2. Tax rules applied"),
   tRules,
 
@@ -332,7 +338,7 @@ const body = [
   tInstr,
   P("Series VI and Series X have almost identical stated yields (9.09% and 9.10%), so most of the after-tax difference between A and B comes from tax timing. For the NHAI bond we use its last trade before the valuation date: on 20 November 2026 it traded on BSE at ₹1,099.50 (clean) per ₹1,000, a yield of 4.78% [S26]. The bond trades rarely (two sessions in the previous 30 days), so we also report results at the February 2026 trade (5.25%) and at 5.95%, and Section 4.1 gives the yield at which it would beat each NCD. For D we do not copy a participation rate from a brochure but solve for the rate an issuer could offer at today's prices (Section 3.3)."),
   P("Two real MLDs are used to test the conclusions against history. The first is InCred Financial Services' Nifty 50 note IFSL/2021-2022/MLD/004 (ISIN INE945W07282) [S05]. It ran from 1 June 2021 to 4 October 2024, when the trustee records payment [S25], and paid **the higher of 15.85% and PR × (Final/Initial − 1)**. PR (95–100%) was fixed at allotment and not published. Initial is the average of the official Nifty closes on 1 June, 24 June and 29 July 2021, and Final the average of 28 December 2023 and 27 June 2024, each level rounded up to the next hundred before averaging. The 15.85% floor alone guaranteed a 4.50% XIRR."),
-  P("The second is InCred's **1.5x Nifty Accelerator MLD April '26** (ISIN INE321N07384). Its Key Information Document of 30 January 2024 gives a deemed allotment date of 1 February 2024, an Initial Fixing Level equal to the official Nifty close on 29 February 2024 and a Final Fixing Level equal to the close on 26 February 2026, with maturity on 3 April 2026 [S28]; the trustee records payment of principal on 2 April 2026 [S22]. The 150% participation and the 33% cap on total return come from the issuer's brochure [S06], which describes two-date averages instead of single closes; we use the KID's single dates and show the brochure version as a sensitivity. The amount actually paid is not published, so the result is an estimate. The note was issued after s.50AA, so it was taxed at slab rates from the start. We compare it with **Series VII** of Muthoot Fincorp's public NCD issue of 12–25 January 2024: a 24-month cumulative NCD with an effective yield of 9.25%, rated CRISIL AA- [S23, S27]. At that yield it repays ₹1,193.56 per ₹1,000; the distributor's table prints ₹1,188 for institutional categories, which is inconsistent with the stated yield."),
+  P("The second is InCred's **1.5x Nifty Accelerator MLD April '26** (ISIN INE321N07384) [S21]. Its Key Information Document of 30 January 2024 gives a deemed allotment date of 1 February 2024, an Initial Fixing Level equal to the official Nifty close on 29 February 2024 and a Final Fixing Level equal to the close on 26 February 2026, with maturity on 3 April 2026 [S28]; the trustee records payment of principal on 2 April 2026 [S22]. The 150% participation and the 33% cap on total return come from the issuer's brochure [S06], which describes two-date averages instead of single closes; we use the KID's single dates and show the brochure version as a sensitivity. The amount actually paid is not published, so the result is an estimate. The note was issued after s.50AA, so it was taxed at slab rates from the start. We compare it with **Series VII** of Muthoot Fincorp's public NCD issue of 12–25 January 2024: a 24-month cumulative NCD with an effective yield of 9.25%, rated CRISIL AA- [S23, S27]. At that yield it repays ₹1,193.56 per ₹1,000; the distributor's table prints ₹1,188 for institutional categories, which is inconsistent with the stated yield."),
   H2("3.2 Market data and sources"),
   P("We used a strict sourcing rule: every number comes from an issuer document, a statute, exchange or trustee data, a regulator, a rating agency or ICRA Analytics market data (Table 4). In a few cases no primary copy could be reached, and we used a secondary source that reproduces the data: the NHAI trade price, the Nifty dividend yield and the January 2024 NCD series table. Each is tested in Section 5.3 or flagged in Section 8."),
   TCap("Table 4. Market inputs and their sources"),
@@ -366,7 +372,7 @@ const body = [
   tGrid,
   fig("fig1_irr_by_investor.png", 3.4 / 7.2, 6.0),
   Cap("Figure 1. After-tax IRR by investor (MLD at a +25% averaged Nifty return, taxed under s.76)."),
-  P("Before tax, the NCD earns about 9.1%, the NHAI bond " + pct(G[0].C) + " at its traded yield and the MLD between 0% and " + pct(R.pretax.D["+40%"], 1) + " a year across the Nifty outcomes shown. For investors in the 30% slab and above, the cumulative series B beats the annual series A by about " + ((G[2].B - G[2].A) * 1e4).toFixed(0) + " basis points, because tax is deferred to maturity. Lower down, bunching works against B. The ₹10 lakh investor pays no tax on annual coupons of ₹91,000, but a cumulative payout of ₹2.99 lakh in one year crosses the ₹12 lakh rebate limit and cuts the return to " + pct(G[0].B) + ". An MLD paying a lump sum is hit in the same way: at +25% its gain of " + inr(sens.rebate_cliff.mld_gain_at_25) + " costs " + inr(sens.rebate_cliff.tax_lump) + " in tax, against nothing if the same income had been spread over three years."),
+  P("Table 8 and Figure 1 give the after-tax returns. Before tax, the NCD earns about 9.1%, the NHAI bond " + pct(G[0].C) + " at its traded yield and the MLD between 0% and " + pct(R.pretax.D["+40%"], 1) + " a year across the Nifty outcomes shown. For investors in the 30% slab and above, the cumulative series B beats the annual series A by about " + ((G[2].B - G[2].A) * 1e4).toFixed(0) + " basis points, because tax is deferred to maturity. Lower down, bunching works against B. The ₹10 lakh investor pays no tax on annual coupons of ₹91,000, but a cumulative payout of ₹2.99 lakh in one year crosses the ₹12 lakh rebate limit and cuts the return to " + pct(G[0].B) + ". An MLD paying a lump sum is hit in the same way: at +25% its gain of " + inr(sens.rebate_cliff.mld_gain_at_25) + " costs " + inr(sens.rebate_cliff.tax_lump) + " in tax, against nothing if the same income had been spread over three years."),
   P("At its traded yield of 4.78% the tax-free bond **trails both NCDs for every investor**: its exempt coupons cannot make up for a pre-tax yield more than four percentage points lower. Even an investor with other long-term gains to absorb its capital loss earns only " + pct(wk.C.irr_offset) + ". Table 9 shows how high its yield would have to be. For the ₹3 crore investor it would beat the annual NCD above " + pct(thr("Rs 3 Cr").y_vs_A) + " and the cumulative NCD above " + pct(thr("Rs 3 Cr").y_vs_B) + "; for the ₹1.5 crore investor the thresholds are " + pct(thr("Rs 1.5 Cr").y_vs_A) + " and " + pct(thr("Rs 1.5 Cr").y_vs_B) + ". The bond's case today rests on its AAA credit, not on its return."),
   TCap("Table 9. NHAI tax-free bond: yield needed to beat each NCD, and after-tax IRR at two yields"),
   tThr,
@@ -385,7 +391,7 @@ const body = [
   tIss,
   P("An AAA issuer can offer only about " + pct(I.grid[2].AAA, 0) + " participation at today's volatility, while an A-rated issuer, which pays more for its funding, can offer " + pct(I.grid[2].A, 0) + ". A high participation rate therefore usually signals **higher credit risk**, not generosity."),
   H2("4.4 A real MLD against a real NCD, 2024–26"),
-  P("The most direct test of the topic uses two real term sheets over the same period: the InCred Accelerator (1 February 2024 to 2 April 2026) and Muthoot Fincorp's Series VII NCD, allotted in the same week. On the KID's fixing dates the Nifty closed at " + bt2.initial.toFixed(2) + " on 29 February 2024 and " + bt2.final.toFixed(2) + " on 26 February 2026, a rise of " + pct(bt2.nifty_perf, 2) + ", so the MLD's estimated payout is 1.5 × " + pct(bt2.nifty_perf, 2) + " = " + pct(bt2.payoff, 2) + ", below the 33% cap: " + pct(b2("Rs 30 L").xirr_pretax) + " a year before tax. The NCD repays ₹1,193.56 per ₹1,000 on 1 February 2026 (" + pct(b2("Rs 30 L").ncd_pretax) + " before tax); its interest is taxed in tax year 2025-26, and the proceeds are reinvested at the one-year G-sec yield (5.73%) until 2 April 2026 so that both investments end on the same date."),
+  P("The most direct test of the topic uses two real term sheets over the same period: the InCred Accelerator (1 February 2024 to 2 April 2026) and Muthoot Fincorp's Series VII NCD, allotted in the same week. On the KID's fixing dates the Nifty closed at " + idx(bt2.initial) + " on 29 February 2024 and " + idx(bt2.final) + " on 26 February 2026, a rise of " + pct(bt2.nifty_perf, 2) + ", so the MLD's estimated payout is 1.5 × " + pct(bt2.nifty_perf, 2) + " = " + pct(bt2.payoff, 2) + ", below the 33% cap: " + pct(b2("Rs 30 L").xirr_pretax) + " a year before tax. The NCD repays ₹1,193.56 per ₹1,000 on 1 February 2026 (" + pct(b2("Rs 30 L").ncd_pretax) + " before tax); its interest is taxed in tax year 2025-26, and the proceeds are reinvested at the one-year G-sec yield (5.73%) until 2 April 2026 so that both investments end on the same date."),
   P("Both payouts are taxed at slab rates, so the comparison isolates the market outcome. For a 30%-slab investor the MLD kept " + pct(b2("Rs 30 L").xirr_s76) + " after tax against " + pct(b2("Rs 30 L").ncd_at) + " for the NCD (Table 13). The MLD won this period because the Nifty rose about 16%, not because of tax. Under the brochure's averaged fixings it would have kept " + pct(b2("Rs 30 L").xirr_s76_brochure) + ", and under the counterfactual 10% rate " + pct(b2("Rs 30 L").xirr_ltcg10) + "."),
   TCap("Table 13. InCred 1.5x Nifty Accelerator MLD vs Muthoot Fincorp NCD Series VII (1 Feb 2024 – 2 Apr 2026), estimated XIRR"),
   tBT2,
@@ -393,7 +399,7 @@ const body = [
   H1("5. Alternative Tax Treatments and Assumptions"),
   QL("Question 4: How do the results change under alternative tax treatments or assumptions?"),
   H2("5.1 Three tax regimes compared"),
-  P("We tax the MLD's gain three ways, holding every other rule fixed: at slab rates under s.76 (current law); at 12.5% under s.197, as a listed debenture would be taxed without s.76; and at 10%, the rate that applied before 2023. The 12.5% and 10% cases are counterfactuals, not the law at any single date. Table 14 gives the averaged Nifty return the MLD needs to match each NCD after tax."),
+  P("We tax the MLD's gain three ways, holding every other rule fixed: at slab rates under s.76 (current law); at 12.5% under s.197, as a listed debenture would be taxed without s.76; and at 10%, the rate that applied before 2023. The 12.5% and 10% cases are counterfactuals, not the law at any single date. Table 14 and Figure 3 give the averaged Nifty return the MLD needs to match each NCD after tax."),
   TCap("Table 14. Break-even averaged 3-year Nifty return (R*) and MLD edge over the annual NCD at a +25% outcome"),
   tBE,
   fig("fig2_breakeven.png", 3.2 / 7.2, 6.0),
@@ -403,7 +409,7 @@ const body = [
   Cap("Figure 4. After-tax MLD return against the Nifty outcome, investor with other income of ₹1.5 crore."),
   P("Figure 4 shows the same result as a payoff diagram. Taxing the gain at 35.9% instead of 12.0% flattens the MLD's slope by about 27%, which moves its crossing with the annual-NCD line from about " + num(BE[4].ltcg10, 0) + "% to about " + num(BE[4].s76, 0) + "%. Below zero the regimes coincide: a principal-protected MLD that returns only par has no gain to tax, and its cost is three years of lost interest. In probability terms (Table 11), the counterfactual 10% rate raises the top investor's chance of beating the annual NCD from " + pct(mcB("Rs 3 Cr", "s76").prob_beats_ncd, 0) + " to " + pct(mcB("Rs 3 Cr", "ltcg10").prob_beats_ncd, 0) + "."),
   H2("5.2 A change of law in practice: the legacy holder"),
-  P("The 2021 InCred note was bought when such gains were taxed at 10% and redeemed in October 2024, after s.50AA applied. On official closes the Nifty rose " + pct(bt1.nifty_perf, 1) + " between the averaged fixings, so the note paid " + pct(bt1.coupon_pr95, 1) + " at PR 95% or " + pct(bt1.coupon_pr100, 1) + " at PR 100%, a pre-tax XIRR of " + pct(b1("Rs 30 L", 0.95).xirr_pretax) + " to " + pct(b1("Rs 30 L").xirr_pretax) + " over " + bt1.years.toFixed(2) + " years. Because the actual PR and redemption amount were not published, Table 15 reports both ends, comparing the tax the investor expected (10%) with the tax actually due under FY 2024-25 rules."),
+  P("The 2021 InCred note was bought when such gains were taxed at 10% and redeemed in October 2024, after s.50AA applied. On official closes the Nifty rose " + pct(bt1.nifty_perf, 1) + " between the averaged fixings, so the note paid " + pct(bt1.coupon_pr95, 1) + " at PR 95% or " + pct(bt1.coupon_pr100, 1) + " at PR 100%, a pre-tax XIRR of " + pct(b1("Rs 30 L", 0.95).xirr_pretax) + " to " + pct(b1("Rs 30 L").xirr_pretax) + " over " + bt1.years.toFixed(2) + " years. Because the actual PR and redemption amount were not published, Table 15 reports both ends, comparing the tax the investor expected (10%) with the tax actually due under FY 2024-25 rules; Figure 5 shows the PR 100% case."),
   TCap("Table 15. InCred Nifty MLD INE945W07282 (2021–24), per ₹10 lakh: expected vs actual after-tax XIRR"),
   tBT1,
   fig("fig5_backtest_incred2021.png", 3.2 / 7.2, 6.0),
@@ -418,7 +424,7 @@ const body = [
   QL("Question 5: What should the investor, company or policymaker do, and why?"),
   H2("6.1 Investors"),
   N("**Buy an MLD for its market view, not for tax.** Under s.76 an MLD and an NCD from the same issuer are taxed alike. Against a cumulative NCD the MLD wins only if the averaged Nifty return exceeds about " + num(beVsB, 1) + "% over three years, and the investor also takes equity and NBFC credit risk. Without a strong positive market view, a cumulative NCD gives the same tax deferral with a certain return."),
-  N("**At current yields, prefer the NCD to the tax-free bond unless credit quality is the priority.** The NHAI bond trades at 4.78% and trails both NCDs for every investor. It would overtake them for top earners only above roughly " + pct(thr("Rs 3 Cr").y_vs_A, 1) + "–" + pct(thr("Rs 1.5 Cr").y_vs_B, 1) + " (Table 9), so the comparison should be redone at the actual traded yield before buying."),
+  N("**At current yields, prefer the NCD to the tax-free bond unless credit quality is the priority.** The NHAI bond trades at 4.78% and trails both NCDs for every investor. It would overtake them for top earners only above roughly 5.6–6.0% (Table 9), so the comparison should be redone at the actual traded yield before buying."),
   N("**Investors near the ₹12 lakh rebate limit should avoid lump-sum income**, unless their accounting method taxes interest as it accrues. Annual-coupon NCDs keep each year's income below the limit, while cumulative NCDs and MLDs can lose the whole rebate in their maturity year."),
   N("**Treat tax-driven structures as carrying regulatory risk.** The 2021 InCred note lost 2.2–3.0 percentage points a year of after-tax return for investors in the 20% slab and above because of a law passed after purchase."),
   H2("6.2 Issuers"),
@@ -427,13 +433,23 @@ const body = [
   P("Section 76 brought the tax treatment into line with the economics: an MLD is a debt contract whose return replaces interest, and taxing that return as a long-term gain mainly benefited the highest brackets. Two inconsistencies remain. A listed plain bond bought below par can still convert part of its yield into a 12.5% long-term gain under s.197, so the line between interest and gain still depends on labels. And applying s.76 to MLDs bought before 2023 produced the legacy losses in Table 15. Grandfathering existing holdings would have protected investors who relied on the earlier law; we have not estimated its revenue cost. A consistent principle would tax the **yield component** of any debt instrument at slab rates, and only genuine market-value changes as capital gains."),
 
   H1("7. Conclusion"),
-  P("We asked whether tax, rather than economics, decides the choice between a plain corporate bond and an MLD. Before April 2023 it did for wealthy investors: under a 10% rate the Nifty return an MLD needed fell from about " + num(BE[5].s76, 0) + "% to about " + num(beTop.ltcg10, 0) + "% for the top investor. Today tax is almost neutral. The MLD's only remaining tax advantage is deferral, which a cumulative NCD also offers, and the real 2024–26 comparison shows the choice resting on market outcomes. At current market yields, tax-free bonds no longer compete with NCDs on return."),
+  P("We asked whether tax, rather than the economics of the instruments, decides the choice between a plain corporate bond and a market-linked debenture. The answer has three parts."),
+  N("**Before April 2023, tax decided the choice for wealthy investors.** Under a 10% rate on MLD gains, the averaged Nifty return an MLD needed to beat the annual NCD fell with income, from " + num(BE[1].ltcg10, 1) + "% for the ₹18 lakh investor to " + num(beTop.ltcg10, 1) + "% for the ₹3 crore investor, against " + num(beTop.s76, 1) + "% under today's law. At a +25% outcome this was worth " + Math.round(W[5].ltcg10) + " basis points a year to the top investor, against " + Math.round(W[5].s76) + " basis points now, so most of the benefit went to the highest incomes. The 2021 InCred note shows the cost of losing it: its holders gave up 2.2–3.0 percentage points a year of after-tax return because the law changed after they bought.", 2),
+  N("**Today tax is almost neutral.** Under s.76, MLD gains and NCD interest are both taxed at slab rates, so the break-even against the annual NCD is " + num(beLo, 1) + "–" + num(beHi, 1) + "% for every taxed investor and " + num(beVsB, 1) + "% for everyone against the cumulative NCD. The MLD's only remaining tax advantage is that tax is paid at maturity, and a cumulative NCD offers the same deferral. The one place tax still matters is the ₹12 lakh rebate limit, where any lump-sum payout can cost the whole rebate.", 2),
+  N("**The choice now rests on market view and credit risk, not tax.** An MLD is an NCD plus a Nifty call option and carries the same issuer credit risk. In the bootstrap it beats the annual NCD in only " + num(Math.min(...pS76), 0) + "–" + pct(Math.max(...pS76), 0) + " of paths for every taxed investor, close to a coin toss. In the real 2024–26 comparison the Accelerator MLD gave a 30%-slab investor " + pct(b2("Rs 30 L").xirr_s76) + " after tax against " + pct(b2("Rs 30 L").ncd_at) + " for the Muthoot NCD, but it won because the Nifty rose, not because of tax. At current yields the tax-free NHAI bond trails both NCDs for every investor, so its case today rests on AAA credit rather than return.", 2),
+  P("For policymakers, s.76 correctly taxes the yield on a debt instrument as income, but two inconsistencies remain: a listed bond bought below par can still turn part of its yield into a 12.5% long-term gain, and legacy MLD holders were not grandfathered. A consistent rule would tax the yield component of any debt instrument at slab rates, and future changes of this kind should protect investors who already hold the instruments."),
 
   H1("8. Limitations"),
   P("The forward MLD is a representative structure priced at fair value, not a live term sheet; we know of no comparable three-year issue open today. The NHAI yield is taken from a single thinly traded session (20 November 2026), so we also report thresholds and alternative yields. The December 2026 start is a standardisation of the Muthoot issue's schedule. The Accelerator's participation and cap come from its brochure and its redemption amount was not published, so its result is an estimate; the Muthoot Series VII allotment date is assumed and its proceeds are reinvested at an assumed rate for the final two months. The InCred 2021 participation ratio was not published, so we report both ends. Tax rates are assumed unchanged to 2029-30. Where we interpret the law (cash basis for cumulative interest, the scope of s.76 for legacy MLDs, the use of capital losses), Table 1 says so."),
 
   H1("9. Use of AI Tools"),
   P("As permitted by the course, the group used AI assistants, mainly to search for and screen credible public sources (term sheets, statutes, trustee, rating-agency and market data) and to summarise research on the topic. They were also used as coding and drafting aids and to check the draft against the brief. The group chose the topic, instruments and scenarios, checked every source, figure and calculation, and takes full responsibility for the paper."),
+
+  H1("10. Contributions"),
+  P("All three members contributed to the research design, discussed every result and reviewed the final paper. The main responsibilities were divided as follows."),
+  B("**Debanshu Ghosh (23CH3FP56):** tax provisions and their reading under the Income-tax Act, 2025 and the 1961 Act, the alternative tax regimes and the recommendations."),
+  B("**Arghadeep Ghosh (23CH3FP53):** the after-tax cash-flow model, tax engine, Monte Carlo and issuer pricing, the validation checks and the figures."),
+  B("**Jatin Sharma (23CH3FP52):** term sheets, market data and the source register, the two MLD back-tests and the sensitivity analysis."),
 ];
 
 // ---------------------------------------------------------------- references
@@ -471,7 +487,7 @@ const refs = [
 const after = [
   H1("References"),
   new Paragraph({ children: runs("All web sources were accessed between 28 and 29 November 2026.", { italics: true, size: 21 }), spacing: { after: 140 } }),
-  ...refs.map((t) => new Paragraph({ numbering: { reference: "ref", level: 0 }, children: runs(t, { size: 21 }), spacing: { after: 100, line: 264 }, alignment: AlignmentType.LEFT })),
+  ...refs.filter((_, i) => !DROPPED_REFS.includes(i + 1)).map((t) => new Paragraph({ numbering: { reference: "ref", level: 0 }, children: runs(t, { size: 21 }), spacing: { after: 100, line: 264 }, alignment: AlignmentType.LEFT })),
 ];
 
 // word count of the prose (abstract to section 9), excluding tables, captions, headings, references and front matter
@@ -497,11 +513,11 @@ const doc = new Document({
     { reference: "ref", levels: [{ level: 0, format: LevelFormat.DECIMAL, text: "[%1]", alignment: AlignmentType.LEFT, style: { paragraph: { indent: { left: 540, hanging: 540 } }, run: { font: FONT, size: 19 } } }] },
   ] },
   sections: [
-    { properties: { page: { margin: { top: 1300, bottom: 1300, left: 1440, right: 1440 } } }, children: [...titlePage.slice(0, -1), wordNote(), titlePage[titlePage.length - 1], ...tocPage] },
+    { properties: { page: { margin: { top: 1300, bottom: 1300, left: 1440, right: 1440 } } }, children: [...titlePage, ...tocPage] },
     {
       properties: { page: { margin: { top: 1417, bottom: 1417, left: 1417, right: 1417 }, pageNumbers: { start: 1 } } },
       footers: { default: new Footer({ children: [new Paragraph({ alignment: AlignmentType.CENTER, children: [new TextRun({ children: [PageNumber.CURRENT], size: 22 })] })] }) },
-      children: [...body, ...after],
+      children: spaceTables([...body, ...after]),
     },
   ],
 });

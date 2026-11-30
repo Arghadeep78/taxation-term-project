@@ -551,7 +551,8 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 # palette of the BTP report: forest, moss, sage, grey, charcoal
 C = ["#2B5748", "#618764", "#9CB080", "#8C8C8C", "#273338", "#7D8F69"]
-plt.rcParams.update({"font.family": "serif", "font.serif": ["Times New Roman"], "font.size": 9.5, "axes.spines.top": False,
+# Georgia is a per-glyph fallback: macOS Times New Roman has no ₹ (the Windows one does).
+plt.rcParams.update({"font.family": ["Times New Roman", "Georgia"], "font.serif": ["Times New Roman"], "font.size": 9.5, "axes.spines.top": False,
                      "axes.spines.right": False, "axes.edgecolor": "#888", "axes.grid": True,
                      "grid.color": "#DDE3D6", "grid.linewidth": 0.6, "axes.axisbelow": True})
 labs = [l.replace("Rs ", "₹") for l in INVESTOR_LABELS]
@@ -607,8 +608,8 @@ ax.bar(x - 0.2, [r["xirr_expected"] * 100 for r in rows100], 0.38, color=C[3], l
 ax.bar(x + 0.2, [r["xirr_actual"] * 100 for r in rows100], 0.38, color=C[0], label="Tax actually due (s.50AA, slab)", zorder=3)
 ax.axhline(rows100[0]["xirr_pretax"] * 100, color="#555", lw=1, ls=":", label="Pre-tax XIRR")
 ax.set_xticks(x, labs); ax.set_ylabel("After-tax XIRR (% p.a.)"); ax.set_xlabel("Investor's other taxable income (per year)")
-ax.set_ylim(0, rows100[0]["xirr_pretax"] * 100 * 1.25)
-ax.legend(frameon=False, fontsize=8, loc="upper right", ncol=1)
+ax.set_ylim(0, rows100[0]["xirr_pretax"] * 100 * 1.3)
+ax.legend(frameon=False, fontsize=8, loc="upper center", ncol=3, bbox_to_anchor=(0.5, 1.0))
 fig.tight_layout(); fig.savefig(os.path.join(FIG, "fig5_backtest_incred2021.png"), dpi=220); plt.close(fig)
 
 for old in ("fig1_irr_by_bracket.png",):
